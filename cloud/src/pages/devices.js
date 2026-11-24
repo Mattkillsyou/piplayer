@@ -632,6 +632,9 @@ function deviceRow(ctx, d, playlists, groups, users, canEdit, isAdmin, openToken
           <iframe id="live-frame-${d.id}" class="live-frame" data-src="${esc(live)}" title="Live camera: ${esc(d.name)}" sandbox="allow-same-origin allow-scripts" referrerpolicy="no-referrer" hidden></iframe>` : ""}
         </div>
       </details>`}
+      ${d.map_supported === 0 ? '<p class="help small">Map needs a Pi 4 or newer</p>' : `<div class="action-buttons">
+        <a href="/devices/${d.id}/map" class="button small">Map</a>
+      </div>`}
 
       ${waitingLine(ctx, d, tz, canEdit)}
       ${computer ? "" : projectorBlock(ctx, d, canEdit, dis)}
@@ -748,7 +751,7 @@ async function devicesPage(ctx) {
             d.projector_control, d.projector_ir_codes, d.broadlink_host, d.projector_power_mode,
             d.projector_power_state, d.projector_error,
             d.last_update_at, d.last_update_ok, d.last_update_message, d.last_update_ref,
-            d.tunnel_id, d.tunnel_hostname, d.pi_model, d.camera_supported,
+            d.tunnel_id, d.tunnel_hostname, d.pi_model, d.camera_supported, d.map_supported,
             d.decode_mode, d.play_rate, d.display_fps, d.video_fps, d.dropped_frames, d.drop_rate`);
   // The selects offer the viewer's own playlists and groups only (shown on their own projectors).
   const playlists = await db.all(env, "SELECT id, name FROM playlists WHERE owner_id = ? ORDER BY name", user.id);
@@ -917,6 +920,7 @@ async function devicesDelete(ctx) {
   try {
     await media.deleteScreenshot(ctx.env, row.device_id);
     await media.deleteCamera(ctx.env, row.device_id);
+    await media.deleteMapFrames(ctx.env, row.device_id);   // its map_sessions row went with the device
   } catch (e) {
     console.error(`snapshots of deleted device ${row.device_id} not removed: ${e && e.message || e}`);
   }
@@ -1092,14 +1096,14 @@ async function rotateTunnelBanner(ctx, row) {
 }
 
 // After accounts.reassignDevice moved a projector to another content account: the previous
-// account's screenshot and camera snapshot leave R2 as well, and a tunnel is replaced. The card at
-// the old site keeps its cloudflared connector (and its camera) running whatever the console says;
-// deleting that tunnel stops the stream from reaching the new account's live view, and the new one
-// is guarded by the new account's Access list and reaches a Pi only with the new token. Returns the
-// tunnel error for a banner, or null.
+// account's screenshot, camera snapshot and Map frames leave R2 as well, and a tunnel is replaced.
+// The card at the old site keeps its cloudflared connector (and its camera) running whatever the
+// console says; deleting that tunnel stops the stream from reaching the new account's live view,
+// and the new one is guarded by the new account's Access list and reaches a Pi only with the new
+// token. Returns the tunnel error for a banner, or null.
 export async function finishHandover(ctx, moved) {
   if (!moved.content_changed) return null;
-  for (const remove of [media.deleteScreenshot, media.deleteCamera]) {
+  for (const remove of [media.deleteScreenshot, media.deleteCamera, media.deleteMapFrames]) {
     try {
       await remove(ctx.env, moved.device_id);
     } catch (e) {

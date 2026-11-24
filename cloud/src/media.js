@@ -1,7 +1,8 @@
 // R2 media serving with Range (port of api.get_media over FileResponse) + screenshot storage.
 // Media objects live at `media/<filename>`, their small previews for the Library at
 // `thumbs/<filename>.jpg` (pages/library.js), screenshots at `screenshots/<device_id>.jpg`,
-// camera snapshots at `camera/<device_id>.jpg`.
+// camera snapshots at `camera/<device_id>.jpg`, Map session frames at
+// `map/<device_id>/<kind>.jpg`.
 import * as auth from "./auth.js";
 import * as db from "./db.js";
 import * as manifest from "./manifest.js";
@@ -14,6 +15,12 @@ export const mediaKey = (filename) => `media/${filename}`;
 export const thumbKey = (filename) => `thumbs/${filename}.jpg`;
 export const screenshotKey = (deviceId) => `screenshots/${deviceId}.jpg`;
 export const cameraKey = (deviceId) => `camera/${deviceId}.jpg`;
+export const mapFrameKey = (deviceId, kind) => `map/${deviceId}/${kind}.jpg`;
+// live = the camera while a Map session is open; the rest = the camera's view of each calibration
+// pattern: the numbered grid, all white, all black, and the Gray-code stripes numbering the 40 px
+// columns (gx0-gx7) and rows (gy0-gy7). One object per kind, overwritten by the next one.
+const bits = (axis) => Array.from({ length: 8 }, (_, b) => `${axis}${b}`);
+export const MAP_FRAME_KINDS = ["live", "grid", "white", "black", ...bits("gx"), ...bits("gy")];
 export const MEDIA_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 // ---------------------------------------------------------------------------
@@ -242,6 +249,20 @@ export function deleteCamera(env, deviceId) {
 
 export function serveCamera(request, env, deviceId) {
   return serveObject(request, env.MEDIA, cameraKey(deviceId), { "cache-control": "no-store" });
+}
+
+// Map session frames (api.js uploadMapFrame; the Map page shows them): same shape again, one
+// object per kind under `map/<device_id>/`. The page deletes them all when the session stops.
+export function putMapFrame(env, deviceId, kind, bytes) {
+  return env.MEDIA.put(mapFrameKey(deviceId, kind), bytes, { httpMetadata: { contentType: "image/jpeg" } });
+}
+
+export function deleteMapFrames(env, deviceId) {
+  return env.MEDIA.delete(MAP_FRAME_KINDS.map((kind) => mapFrameKey(deviceId, kind)));
+}
+
+export function serveMapFrame(request, env, deviceId, kind) {
+  return serveObject(request, env.MEDIA, mapFrameKey(deviceId, kind), { "cache-control": "no-store" });
 }
 
 export function register(router) {

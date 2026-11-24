@@ -252,7 +252,10 @@ describe("owner select", () => {
     await env.MEDIA.put("screenshots/cam-move.jpg", new Uint8Array([0xff, 0xd8, 0xff, 1]));
     await env.MEDIA.put("camera/cam-move.jpg", new Uint8Array([0xff, 0xd8, 0xff, 2]));
     await query(`UPDATE devices SET last_screenshot_at = datetime('now'), last_camera_at = datetime('now'), camera_error = 'rtsp://cam-user:s3cret-pw@10.0.0.9 refused',
-                 current_filename = 'abc_u2_private.mp4', current_position = 3, last_error = 'private.mp4 missing' WHERE id = ?`, d.id);
+                 current_filename = 'abc_u2_private.mp4', current_position = 3, last_error = 'private.mp4 missing',
+                 map_warp = '{"corners": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], "masks": []}', map_calibration = '{"pairs": []}' WHERE id = ?`, d.id);
+    // its Map session, just calibrated: the new account's card must not put the patterns up
+    await query("INSERT INTO map_sessions (device_id, expires_at, calibrate_seq) VALUES (?, datetime('now', '+10 minutes'), 1)", d.id);
     const bearer = (token, path) => SELF.fetch(`${BASE}${path}`, { headers: { authorization: `Bearer ${token}` } });
     expect((await (await bearer(d.token, "/api/camera-config/cam-move")).json()).rtsp_url).toBe(rtsp);
     // an admin moves it to their own account
@@ -264,6 +267,9 @@ describe("owner select", () => {
       last_screenshot_at: null, last_camera_at: null, current_filename: null, current_position: null, last_error: null,
     });
     for (const key of ["screenshots/cam-move.jpg", "camera/cam-move.jpg"]) expect(await env.MEDIA.head(key), key).toBeNull();
+    // the projection map was the old room's: full frame, no calibration, no session
+    expect(await one("SELECT map_warp, map_calibration FROM devices WHERE id = ?", d.id)).toEqual({ map_warp: null, map_calibration: null });
+    expect(await one("SELECT device_id FROM map_sessions WHERE device_id = ?", d.id)).toBeNull();
     // the card holding the old token is signed out; the new token reads the admin's own (empty)
     // camera config, never the editor's RTSP address
     for (const path of ["/api/camera-config/cam-move", "/api/sync/cam-move"]) expect((await bearer(d.token, path)).status, path).toBe(401);
@@ -274,6 +280,7 @@ describe("owner select", () => {
     const text = await cfg.text();
     expect(JSON.parse(text).source).toBe("none");
     expect(text).not.toContain("s3cret");
+    expect(await (await bearer(fresh, "/api/sync/cam-move")).json()).not.toHaveProperty("map"); // no warp, no session
     const page = await (await r.admin.get("/devices")).text();
     expect(page).toContain('<div class="alert ok" role="alert">Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).</div>');
     expect(page).toContain(`DEVICE_TOKEN=${fresh}`);

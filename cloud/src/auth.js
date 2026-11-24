@@ -341,7 +341,7 @@ export async function deviceFromHeader(ctx) {
   const row = token && await db.first(ctx.env,
     `SELECT d.id, d.device_id, d.name, d.playlist_id, d.group_id,
             d.projector_control, d.projector_power_mode, d.projector_ir_codes, d.broadlink_host,
-            d.tunnel_id, d.tunnel_hostname, d.mpv_hwdec, d.mpv_profile, d.owner_id, d.kind,
+            d.tunnel_id, d.tunnel_hostname, d.mpv_hwdec, d.mpv_profile, d.map_warp, d.owner_id, d.kind,
             ${contentOwnerSql("d")} AS content_owner
        FROM devices d WHERE d.token = ?`, token);
   if (!row) fail(401, "Invalid device token");

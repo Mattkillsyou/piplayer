@@ -75,8 +75,8 @@ runners pass it, and without it every page answers 301.
 `0008_login_failures_index`, `0009_device_owner`, `0010_default_playlist`, `0011_password_reset`,
 `0012_device_decode_mode`, `0013_device_frame_pacing`, `0014_device_decoder`,
 `0015_device_render_profile`, `0016_accounts`, `0017_upload_links`, `0018_upload_link_projectors`,
-`0019_media_trash`, `0020_device_alerts_paused` and `0021_device_kind` add to it (see the Schema
-section of MODULES.md for what each one adds; the database is at `schema_version` 21).
+`0019_media_trash`, `0020_device_alerts_paused`, `0021_device_kind` and `0022_projection_map` add to it (see the Schema
+section of MODULES.md for what each one adds; the database is at `schema_version` 22).
 `0006` heals duplicate media rows and duplicate open alerts itself before its unique indexes go
 on, so no manual step precedes it. `0010` creates the "Default" playlist (unless one of that name
 exists), points `settings.default_playlist_id` at it and appends every media file that is in no
@@ -241,7 +241,7 @@ first. Handing a projector to another account (`accounts.reassignDevice`) clears
 the old account's content (playlist, group, schedule rules, audited), so a projector only ever
 plays its owner's content, and what it saw for the old account (camera source, RTSP address,
 Wyze camera name, live URL, the last screenshot and camera snapshot, the file it played, its
-error texts), and it arrives on the new account's upload links as a new projector does. It also replaces the device token and, when there is one, the camera tunnel: the
+error texts, its projection map and any Map session), and it arrives on the new account's upload links as a new projector does. It also replaces the device token and, when there is one, the camera tunnel: the
 card that holds the old token sits at the old account's site and would otherwise sync as the new
 account's projector, and its connector would keep streaming the old room into the new account's
 live view. The new account installs the new token from its Token / install block or flashes a
@@ -449,6 +449,19 @@ Rename form per device (editor+); the flasher's name is otherwise only changed b
 - **Screenshots** must start with the JPEG magic `FF D8 FF` and stay under
   `PIPLAYER_MAX_SCREENSHOT_BYTES` (5 MiB, 413 otherwise); they live at
   `screenshots/<device_id>.jpg` in R2 and a stale badge appears after 3 × the screenshot interval.
+- **Projection mapping** (migration 0022, `src/map.js`): a projector's warp (`devices.map_warp`:
+  where the picture's four corners land and the polygons kept black, as fractions of its output)
+  passes `map.validateWarp` wherever it is saved or sent, travels in the manifest's `map` key
+  (present only for a mapped projector or an open Map session) and is cached on the Pi. While the
+  Map page has a session open (`map_sessions`, 10 minutes from each start or keepalive) the Pi
+  polls `GET /api/map/{device_id}` every 400 ms and uploads camera frames with
+  `POST /api/map/{device_id}/frame` (R2 `map/<device_id>/<kind>.jpg`, served `no-store`): a live
+  one every 1.5 s or so, and on Calibrate one of each pattern it shows (the numbered grid, all
+  white, all black, then the Gray-code stripes numbering every 40 px column and row). A 5-minute
+  session costs the Pi's side about a thousand requests and as many D1 row writes; an hour of one,
+  with the page's own requests, about 13,000 of the 100,000 requests a day Workers Free allows. So
+  a Map tab keeps the session going only while it is on show and someone has touched it in the
+  last 15 minutes; otherwise the session lapses within 10 minutes and the Pi stops polling.
 - **Errors** are JSON `{"detail": ...}` with the CMS status codes: 400 malformed input, 404
   missing rows, 409 conflicts with a friendly message, 403 CSRF/role, 401 device auth; an
   unmapped D1 constraint error becomes a 409, never a bare 500. Outside `/api/`, when the

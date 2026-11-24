@@ -514,10 +514,11 @@ def route_table(w):
     for p in ("/dashboard", "/library", "/playlists", "/devices", "/groups", "/audit"):
         T.append(("GET", p, None, None, {"anon": A, "viewer": 200, "editor": 200, "admin": 200}))
     # the admin's playlist and projector: another account gets the 404 of a missing id
-    for p in ("/playlists/%d" % pid, "/devices/%d/schedule" % did):
+    for p in ("/playlists/%d" % pid, "/devices/%d/schedule" % did, "/devices/%d/map" % did, "/devices/%d/map/state" % did):
         code = 404 if str(NOPE) in p else 200
         T.append(("GET", p, None, None, {"anon": A, "viewer": 404, "editor": 404, "admin": code}))
     T.append(("GET", "/devices/%d/screenshot" % NOPE, None, None, {"anon": A, "viewer": 404, "editor": 404, "admin": 404}))
+    T.append(("GET", "/devices/%d/map/frame/live" % NOPE, None, None, {"anon": A, "viewer": 404, "editor": 404, "admin": 404}))
     T.append(("GET", "/users", None, None, {"anon": A, "viewer": V, "editor": V, "admin": 200}))
     T.append(("GET", "/settings", None, None, {"anon": A, "viewer": V, "editor": 200, "admin": 200}))  # each account's own
     T.append(("GET", "/library/upload/%d" % NOPE, None, None, {"anon": A, "viewer": V, "editor": 404, "admin": 404}))
@@ -546,6 +547,12 @@ def route_table(w):
         ("POST", "/devices/%d/schedule" % NOPE, {"name": "r", "playlist_id": str(pid), "priority": "1"}, "form", E(404)),
         ("POST", "/devices/%d/schedule/%d" % (NOPE, NOPE), {"name": "r", "playlist_id": str(pid), "priority": "1"}, "form", E(404)),
         ("POST", "/devices/%d/schedule/%d/delete" % (NOPE, NOPE), {}, "form", E(404)),
+        ("POST", "/devices/%d/map/start" % NOPE, {}, "json", E(404)),
+        ("POST", "/devices/%d/map/keepalive" % NOPE, {}, "json", E(404)),
+        ("POST", "/devices/%d/map/stop" % NOPE, {}, "json", E(404)),
+        ("POST", "/devices/%d/map/calibrate" % NOPE, {}, "json", E(404)),
+        ("POST", "/devices/%d/map/warp" % NOPE, {"warp": None}, "json", E(404)),
+        ("POST", "/devices/%d/map/calibration" % NOPE, {"calibration": {}}, "json", E(404)),
         ("POST", "/groups", {"name": " "}, "form", E(400)),
         ("POST", "/groups/%d/assign" % NOPE, {"playlist_id": ""}, "form", E(404)),
         ("POST", "/groups/%d/delete" % NOPE, {}, "form", E(404)),

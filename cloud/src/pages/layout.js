@@ -85,8 +85,9 @@ function navHtml(ctx) {
 }
 
 // {title, content (already-escaped HTML), status, message, messageKind, scripts (extra
-// <script src> paths under /static), bodyClass} -> Response.
-export function layout(ctx, { title, content, status = 200, message = "", messageKind = "error", scripts = [], bodyClass = "" } = {}) {
+// <script src> paths under /static), modules (the same, loaded as ES modules: they run once the
+// page is parsed, after app.js), bodyClass} -> Response.
+export function layout(ctx, { title, content, status = 200, message = "", messageKind = "error", scripts = [], modules = [], bodyClass = "" } = {}) {
   // A flashRedirect() notice from the previous request fills an empty message slot, once.
   const flash = !message && readCookie(ctx.request, FLASH_COOKIE);
   if (flash) {
@@ -97,7 +98,7 @@ export function layout(ctx, { title, content, status = 200, message = "", messag
     ctx.cookies.push(cookieHeader(ctx, "", 0, FLASH_COOKIE));
   }
   const fullTitle = title ? `${title} — ${APP_NAME}` : APP_NAME;
-  const extra = scripts.map((s) => `<script src="${esc(s)}"></script>`).join("\n  ");
+  const extra = [...scripts.map((s) => `<script src="${esc(s)}"></script>`), ...modules.map((s) => `<script type="module" src="${esc(s)}"></script>`)].join("\n  ");
   const page = `<!doctype html>
 <html lang="en">
 <head>

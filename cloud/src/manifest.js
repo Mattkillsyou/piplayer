@@ -8,6 +8,7 @@
 // whatever its history, can put another account's file on a projector.
 import * as accounts from "./accounts.js";
 import * as db from "./db.js";
+import { storedWarp } from "./map.js";
 import * as schedules from "./schedules.js";
 import { serverTimeIso, sha256Hex, wallClock, zoneOffsetMinutes } from "./util.js";
 
@@ -168,6 +169,16 @@ export function projector_block(device, want) {
   };
 }
 
+// The manifest `map` block (migration 0022), or null when there is nothing to say: `warp` when the
+// device has a valid one saved (map.storedWarp), `session: true` while a Map session is open (the
+// player then polls GET /api/map for the live changes).
+async function map_block(env, device) {
+  const warp = storedWarp(device.map_warp);
+  const open = await db.first(env, "SELECT 1 AS one FROM map_sessions WHERE device_id = ? AND expires_at > datetime('now')", device.id);
+  if (!warp && !open) return null;
+  return { ...(warp ? { warp } : {}), ...(open ? { session: true } : {}) };
+}
+
 // Commands not yet completed, each handed out at most MAX_COMMAND_DELIVERIES times.
 // A command the player never reports on (lost result POST, crash) is closed as
 // undeliverable instead of being re-sent forever (a lost 'reboot' result must not
@@ -217,7 +228,7 @@ function wallIsoMinutes(timeZone, w) {
 }
 
 // The /api/sync body. `device` is the devices row (id, device_id, name, playlist_id, group_id,
-// owner_id / content_owner, the projector and mpv columns); `settings` its content account's;
+// owner_id / content_owner, the projector and mpv columns, map_warp); `settings` its content account's;
 // `baseUrl` is the request origin (https://host) the media URLs are built on. The shape is the
 // Python CMS's, byte for byte, plus the cloud-only keys.
 export async function manifest_for_device(env, device, baseUrl, settings, now = new Date()) {
@@ -264,6 +275,7 @@ export async function manifest_for_device(env, device, baseUrl, settings, now = 
   }
 
   const commands = await pending_commands(env, device.id);
+  const map = await map_block(env, device);
 
   // Nothing to play right now: tell the player when the next schedule rule starts so its
   // standby screen can say so.
@@ -306,6 +318,9 @@ export async function manifest_for_device(env, device, baseUrl, settings, now = 
         ...(device.mpv_profile ? { profile: device.mpv_profile } : {}),
       },
     } : {}),
+    // Projection mapping (map_block): only present for a mapped projector or an open Map session,
+    // so an older player and an unmapped projector see the manifest they always did.
+    ...(map ? { map } : {}),
   };
 }
 

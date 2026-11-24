@@ -1565,3 +1565,27 @@ a.card:hover { text-decoration: none; border-color: var(--p5k-rule-strong); }
 /* library: missing-library-filter-by-playlist */
 #find-show { max-width: 16rem; } /* a long playlist name in Show widened the bar past the page */
 @media (max-width: 720px) { #find-show { width: 100%; max-width: none; } }
+
+/* Map page (pages/map.js, public/map.js): the camera's view with the picture's corners and the
+   masks drawn over it in the camera's own pixels (an SVG on the picture, both fitted the same way).
+   The overlay is drawn on a photo, so it stays white on black in the light theme too. */
+.map { display: flex; flex-direction: column; gap: var(--p5k-space-3); }
+.map .facts { grid-template-columns: repeat(5, 1fr); }
+.map > .alert { margin: 0; }
+.map-view { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #000; border: 1px solid var(--p5k-rule-3); }
+.map-view img, .map-overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map-view img { object-fit: contain; }
+.map-overlay { touch-action: none; }
+.map-outline { fill: none; stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.map-mask, .map-drawing { fill: rgba(0, 0, 0, .6); stroke: #fff; stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.map-drawing { fill: none; }
+.map-handle { fill: rgba(0, 0, 0, .55); stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; }
+.map-handle.map-vertex { stroke-width: 1.5; }
+.map-hit { fill: transparent; stroke: none; cursor: grab; }
+.map-handle:focus { outline: none; }
+.map-handle:focus-visible { stroke-width: 4; }
+.map-masks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: var(--p5k-text-data-sm); }
+.map-masks:empty { display: none; }
+.map-masks button { margin-left: 8px; }
+@media (max-width: 1100px) { .map .facts { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 720px) { .map .facts { grid-template-columns: 1fr 1fr; } }

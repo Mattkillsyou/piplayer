@@ -24,6 +24,7 @@ import * as library from "./pages/library.js";
 import * as links from "./pages/links.js";
 import * as login from "./pages/login.js";
 import * as looper from "./pages/looper.js";
+import * as mapPage from "./pages/map.js";
 import * as play from "./pages/play.js";
 import * as playlists from "./pages/playlists.js";
 import * as schedule from "./pages/schedule.js";
@@ -36,7 +37,7 @@ import { isApiPath, Router } from "./router.js";
 import { esc, fail, HttpError, json, redirect } from "./util.js";
 
 const MODULES = [
-  login, setup, signup, forgot, dashboard, library, playlists, devices, schedule, groups, alertsPage, auditPage, users, settings, links, flasher, looper, play,
+  login, setup, signup, forgot, dashboard, library, playlists, devices, schedule, mapPage, groups, alertsPage, auditPage, users, settings, links, flasher, looper, play,
   api, media, manifest, schedules, uploads, auth, audit, alerts, deviceCodes, accounts, secrets,
 ];
 

@@ -1,5 +1,5 @@
 // Device API (port of cms/app/routes/api.py): health, sync manifest, screenshot and camera
-// snapshot uploads, command results. Auth is `Authorization: Bearer <device token>`; the device_id in the
+// snapshot uploads, command results, Map sessions. Auth is `Authorization: Bearer <device token>`; the device_id in the
 // path must be the token's own device. A projector gets its content account's content and
 // settings only (its owner's, or the site admin's for an ownerless one: accounts.js); the SD
 // flasher's operator endpoints answer with the signed-in account's own groups and playlists.
@@ -10,6 +10,7 @@ import * as cloudflare from "./cloudflare.js";
 import * as db from "./db.js";
 import { cleanHostname, TOKEN_NAME_PREFIX } from "./device_codes.js";
 import * as manifest from "./manifest.js";
+import { storedWarp } from "./map.js";
 import * as media from "./media.js";
 import * as secrets from "./secrets.js";
 import { finishHandover, installBaseUrl, MAX_DEVICE_NAME, NOT_FOR_COMPUTER } from "./pages/devices.js";
@@ -69,12 +70,13 @@ async function sync(ctx) {
   // projector control); projector_error clears like camera_error.
   const projectorState = !computer && manifest.PROJECTOR_STATES.includes(q.get("projector_state")) ? q.get("projector_state") : null;
   const projectorError = !computer && (q.get("projector_error") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
-  // pi_model / camera_supported: kept like player_version when the player omits them (old
-  // players) or sends "" / a value other than 0|1; a device can never clear them back to NULL
-  // (unknown). A computer's camera_supported is not its own to report: the column keeps the 0
-  // it registered with.
+  // pi_model / camera_supported / map_supported: kept like player_version when the player omits
+  // them (old players) or sends "" / a value other than 0|1; a device can never clear them back to
+  // NULL (unknown). A computer's camera_supported and map_supported are not its own to report: the
+  // columns keep the 0 it registered with.
   const piModel = (q.get("pi_model") || "").trim().slice(0, MAX_PI_MODEL_LEN) || null;
   const cameraSupported = !computer && ["0", "1"].includes(q.get("camera_supported")) ? Number(q.get("camera_supported")) : null;
+  const mapSupported = !computer && ["0", "1"].includes(q.get("map_supported")) ? Number(q.get("map_supported")) : null;
   // What the player reports about itself is capped like its error strings (it lands on every
   // Devices / Dashboard card).
   const currentFilename = (q.get("current_filename") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
@@ -116,6 +118,7 @@ async function sync(ctx) {
         projector_error = ?,
         pi_model = COALESCE(?, pi_model),
         camera_supported = COALESCE(?, camera_supported),
+        map_supported = COALESCE(?, map_supported),
         decode_mode = COALESCE(?, decode_mode),
         play_rate = COALESCE(?, play_rate),
         display_fps = COALESCE(?, display_fps),
@@ -134,6 +137,7 @@ async function sync(ctx) {
     projectorError,
     piModel,
     cameraSupported,
+    mapSupported,
     decodeMode,
     playRate,
     displayFps,
@@ -240,9 +244,9 @@ async function storeLearnedCode(ctx, device, command, body) {
   await audit.log(ctx, "device_ir_code_learned", "device", device.id, { device_id: device.device_id, name }, null, device.owner_id);
 }
 
-// Multipart JPEG upload shared by /api/screenshots and /api/camera, for the `device` the caller
-// has authenticated (ownDevice): `what` names the image in the 400 wording, `maxBytes` caps the
-// file, `store(deviceId, bytes)` writes it to R2. Returns the bytes.
+// Multipart JPEG upload shared by /api/screenshots, /api/camera and /api/map, for the `device` the
+// caller has authenticated (ownDevice): `what` names the image in the 400 wording, `maxBytes` caps
+// the file, `store(deviceId, bytes)` writes it to R2. Returns the bytes.
 async function receiveJpeg(ctx, device, what, maxBytes, store) {
   const tooLarge = () => fail(413, `File exceeds ${maxBytes} bytes`);
   // Same wording as web._receive_upload. That one streams the body and rejects as it goes;
@@ -292,6 +296,90 @@ async function uploadCamera(ctx) {
   return json({ ok: true, size_bytes: bytes.length });
 }
 
+// Projection mapping (migration 0022; player/player/mapping.py). While the Map page has a session
+// open the Pi polls this every poll_ms, reporting what it is doing: state and error (capped like
+// the sync's strings, empty or absent clears them), its output size in pixels (w and h together,
+// 1-16384) and seq_kinds, the frame kinds one calibration captures in order (stored as the
+// session's sequence, so the Map page knows when one is complete); a size or list that does not
+// pass keeps the last one. The answer is what it should do: the warp (the one the manifest sends),
+// rev (up on every change it must act on), calibrate_seq (a new one = show the calibration
+// patterns and upload a frame of each), calibrated (every frame of that calibrate_seq is in: a new
+// session thread, after a Wi-Fi drop or a restart, does not show the patterns again) and live
+// (upload a live frame every 1.5 s or so). Once the session is stopped or has expired (a closed Map
+// tab stops extending it) it answers {active: false, warp} and stores nothing. Two statements a
+// poll: the token and one UPDATE.
+// ponytail: one D1 row write per poll, about 9,000 an hour while a session is open; with the live
+// frames and the page's own polls the session costs about 13,000 requests an hour of Workers Free's
+// 100,000 a day, so a Map tab keeps it open only while it is on show and touched in the last 15
+// minutes (public/map.js). Write only on a change if D1's daily write limit shows.
+const MAP_POLL_MS = 400;
+const MAX_OUTPUT_PX = 16384;
+
+// Whether every frame of the session's current calibration is in: each kind of its sequence, at
+// this calibrate_seq. A row edited by hand into something else reads as not.
+function calibrationDone(session) {
+  try {
+    const frames = JSON.parse(session.frames);
+    const kinds = JSON.parse(session.sequence) || [];
+    return kinds.length > 0 && kinds.every((k) => frames[k] && frames[k].seq === session.calibrate_seq);
+  } catch {
+    return false;
+  }
+}
+
+async function mapPoll(ctx) {
+  const device = await ownDevice(ctx);
+  const q = ctx.url.searchParams;
+  const text = (name) => (q.get(name) || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
+  const px = (name) => {
+    const v = Number(q.get(name));
+    return Number.isInteger(v) && v >= 1 && v <= MAX_OUTPUT_PX ? v : null;
+  };
+  const w = px("w");
+  const h = px("h");
+  const kinds = (q.get("seq_kinds") || "").split(",");
+  const sequence = kinds.every((k, i) => k !== "live" && media.MAP_FRAME_KINDS.includes(k) && kinds.indexOf(k) === i)
+    ? JSON.stringify(kinds) : null;
+  // The warp is read in the same statement as rev: one read earlier (the token's row) could pair
+  // the rev of a save with the warp that save replaced, and a Pi that waits for the next rev would
+  // keep showing the old one.
+  const session = await db.first(ctx.env,
+    `UPDATE map_sessions SET pi_seen_at = datetime('now'), pi_state = ?, pi_error = ?,
+        output_w = COALESCE(?, output_w), output_h = COALESCE(?, output_h), sequence = COALESCE(?, sequence)
+      WHERE device_id = ? AND expires_at > datetime('now')
+      RETURNING rev, calibrate_seq, live, frames, sequence, (SELECT map_warp FROM devices WHERE id = ?) AS map_warp`,
+    text("state"), text("error"), w && h ? w : null, w && h ? h : null, sequence, device.id, device.id);
+  if (!session) return json({ active: false, warp: storedWarp(device.map_warp) });
+  return json({
+    active: true, rev: session.rev, warp: storedWarp(session.map_warp), calibrate_seq: session.calibrate_seq,
+    calibrated: calibrationDone(session), live: Boolean(session.live), poll_ms: MAP_POLL_MS,
+  });
+}
+
+// A camera frame for the Map page: kind live, or one of the calibration patterns
+// (media.MAP_FRAME_KINDS) with seq = the calibrate_seq it answers. Stored at
+// map/<device_id>/<kind>.jpg, then listed in the session's frames as {seq, at, bytes}, so an entry
+// the page sees never names an older picture than R2 holds. 409 when no session is open (the
+// operator pressed Done, or it expired).
+async function uploadMapFrame(ctx) {
+  const device = await ownDevice(ctx);
+  if (device.kind === "computer") fail(403, NOT_FOR_COMPUTER);
+  const maxBytes = envInt(ctx.env, "PIPLAYER_MAX_CAMERA_BYTES", 2 * 1024 * 1024);
+  await receiveJpeg(ctx, device, "map frame", maxBytes, async (deviceId, bytes) => {
+    const kind = ctx.url.searchParams.get("kind");
+    const seq = ctx.url.searchParams.get("seq") || "";
+    if (!media.MAP_FRAME_KINDS.includes(kind)) fail(400, "kind must be live, grid, white, black, gx0-gx7 or gy0-gy7");
+    if (!/^\d{1,15}$/.test(seq)) fail(400, "seq must be a whole number, 0 or more");
+    const open = await db.first(ctx.env, "SELECT 1 AS one FROM map_sessions WHERE device_id = ? AND expires_at > datetime('now')", device.id);
+    if (!open) fail(409, "No Map session is open for this projector");
+    await media.putMapFrame(ctx.env, deviceId, kind, bytes);
+    await db.run(ctx.env,
+      "UPDATE map_sessions SET frames = json_set(frames, ?, json_object('seq', ?, 'at', datetime('now'), 'bytes', ?)) WHERE device_id = ?",
+      `$.${kind}`, Number(seq), bytes.length, device.id);
+  });
+  return json({ ok: true });
+}
+
 // The account's Settings enroll_group_id / enroll_playlist_id resolved against its own live rows:
 // a deleted group or playlist (or one that is not the account's) counts as "none" (the settings
 // row is not cleared on delete).
@@ -335,9 +423,10 @@ function deviceFields(body) {
 // Returns {id, token, created}.
 //
 // `kind` (migration 0021) is written here and nowhere else, and never comes from a request. A
-// 'computer' (POST /play/register, pages/play.js) is only ever created: with camera_supported 0
-// and no tunnel, and when the id exists, in any account, nothing is written and the answer is
-// null, so that a computer named like a Pi can never take the Pi's token. Every other caller
+// 'computer' (POST /play/register, pages/play.js) is only ever created: with camera_supported 0,
+// map_supported 0 (migration 0022) and no tunnel, and when the id exists, in any account, nothing
+// is written and the answer is null, so that a computer named like a Pi can never take the Pi's
+// token. Every other caller
 // registers a Pi: a known id of the caller's own that was a computer becomes a Pi again here
 // (the SD flasher wrote a card for it), its camera flag unknown until the Pi reports one, and
 // the computer's token stops with everything else that held the old one.
@@ -355,8 +444,8 @@ export async function registerDevice(ctx, { deviceId, name, piModel = null, owne
     const { group_id, playlist_id } = await enrollDefaults(ctx.env, owner ? owner.id : await accounts.siteAdminId(ctx.env));
     try {
       const id = (await db.run(ctx.env,
-        "INSERT INTO devices (device_id, name, token, group_id, playlist_id, owner_id, pi_model, kind, camera_supported) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        deviceId, name, token, group_id, playlist_id, owner ? owner.id : null, piModel, kind, computer ? 0 : null)).last_row_id;
+        "INSERT INTO devices (device_id, name, token, group_id, playlist_id, owner_id, pi_model, kind, camera_supported, map_supported) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        deviceId, name, token, group_id, playlist_id, owner ? owner.id : null, piModel, kind, computer ? 0 : null, computer ? 0 : null)).last_row_id;
       await audit.log(ctx, createdAction, "device", id,
         { device_id: deviceId, name, owner: owner ? owner.username : undefined, group_id: group_id ?? undefined, playlist_id: playlist_id ?? undefined }, owner);
       if (!computer && cloudflare.configured(ctx.env)) await cloudflare.tryProvisionDevice(ctx, { id, device_id: deviceId, owner_id: owner ? owner.id : null });
@@ -379,7 +468,8 @@ export async function registerDevice(ctx, { deviceId, name, piModel = null, owne
   const token = randomToken(32);
   await db.run(ctx.env,
     `UPDATE devices SET token = ?, name = ?, pi_model = COALESCE(?, pi_model), kind = 'pi',
-        camera_supported = CASE WHEN kind = 'computer' THEN NULL ELSE camera_supported END
+        camera_supported = CASE WHEN kind = 'computer' THEN NULL ELSE camera_supported END,
+        map_supported = CASE WHEN kind = 'computer' THEN NULL ELSE map_supported END
       WHERE id = ?`,
     token, name, piModel, row.id);
   // The Wyze camera name can derive from the device name (wyze_camera_pattern), so a rename
@@ -576,5 +666,7 @@ export function register(router) {
   router.get("/api/camera-config/:device_id", getCameraConfig);
   router.post("/api/screenshots/:device_id", uploadScreenshot);
   router.post("/api/camera/:device_id", uploadCamera);
+  router.get("/api/map/:device_id", mapPoll);
+  router.post("/api/map/:device_id/frame", uploadMapFrame);
   router.post("/api/commands/:command_id/result", reportCommandResult);
 }

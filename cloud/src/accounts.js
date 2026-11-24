@@ -96,7 +96,9 @@ export async function adoptOrphans(env, userId) {
 // rules for another account's playlists are deleted, audited like the playlist delete's cascade.
 // What it saw and showed for the old account is the old account's too: the camera settings (the
 // stored RTSP address carries the camera's password, encrypted to the device id only), the live
-// URL, the last screenshot and camera snapshot, the file it played and its error texts are
+// URL, the last screenshot and camera snapshot, the file it played, its error texts and its
+// projection map (the warp and masks fit the old room, the calibration the old camera's view; a
+// Map session open for the old account would put the patterns on the new site's wall) are
 // cleared. And the token is replaced: the card that holds the old one sits at the old account's
 // site, and would otherwise sync as the new account's projector (its content, its Wyze login, its
 // tunnel token); the new account installs the new token from its Devices page or flashes a card.
@@ -130,7 +132,8 @@ export async function reassignDevice(ctx, deviceId, newOwnerId) {
     changes.schedules_deleted = rules.length;
     stmts.push([`UPDATE devices SET camera_source = NULL, camera_rtsp_url = NULL, camera_wyze_name = NULL, camera_live_url = NULL,
         camera_error = NULL, last_screenshot_at = NULL, last_camera_at = NULL, current_filename = NULL, current_position = NULL,
-        last_error = NULL, in_upload_links = 1, alerts_paused = 0, token = lower(hex(randomblob(32))) WHERE id = ?`, deviceId]);
+        last_error = NULL, map_warp = NULL, map_calibration = NULL, in_upload_links = 1, alerts_paused = 0, token = lower(hex(randomblob(32))) WHERE id = ?`, deviceId]);
+    stmts.push(["DELETE FROM map_sessions WHERE device_id = ?", deviceId]);
     if (newContent !== null) {
       const old = oldContent === null ? 0 : (await db.loadSettings(env, oldContent)).camera_config_version;
       stmts.push(db.cameraConfigBump(newContent, old));
