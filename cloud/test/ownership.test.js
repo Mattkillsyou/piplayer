@@ -282,7 +282,7 @@ describe("owner select", () => {
     expect(text).not.toContain("s3cret");
     expect(await (await bearer(fresh, "/api/sync/cam-move")).json()).not.toHaveProperty("map"); // no warp, no session
     const page = await (await r.admin.get("/devices")).text();
-    expect(page).toContain('<div class="alert ok" role="alert">Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).</div>');
+    expect(page).toContain('<div class="alert ok" role="alert">Owner changed. The projector is signed out and its camera settings, screenshot, snapshot and projection map are cleared: its new account installs the new token from Token / install (or flashes a new card).</div>');
     expect(page).toContain(`DEVICE_TOKEN=${fresh}`);
     for (const secret of ["s3cret", "cam.example.net/room", "private.mp4", `/devices/${d.id}/screenshot?t=`]) expect(page).not.toContain(secret);
     expect(JSON.parse((await audits("device_set_owner"))[0].details)).toMatchObject({ owner_id: r.ids.admin, signed_out: true });

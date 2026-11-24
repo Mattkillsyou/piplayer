@@ -1178,7 +1178,7 @@ async function devicesSetOwner(ctx) {
   if (moved.content_changed) {
     return kind === "computer"
       ? auth.flashRedirect(ctx, cardUrl(deviceId), "Owner changed. The computer is signed out: delete this card and add the computer again from its sign-in screen.")
-      : auth.flashRedirect(ctx, "/devices", `Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).`);
+      : auth.flashRedirect(ctx, "/devices", `Owner changed. The projector is signed out and its camera settings, screenshot, snapshot and projection map are cleared: its new account installs the new token from Token / install (or flashes a new card).`);
   }
   return redirect(cardUrl(deviceId));
 }
