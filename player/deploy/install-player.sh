@@ -228,7 +228,15 @@ MPV_BOARD_OLD="$(cat "${MPV_BOARD_CONF}" 2>/dev/null || true)"
         echo "drm-drmprime-video-plane=primary"
         echo "drm-draw-plane=overlay"
     else
-        echo "# Nothing here: mpv.conf's settings are right for this board."
+        echo "# Video through GL, as mpv.conf has it."
+    fi
+    # mpv 0.36 and newer keep a compiled copy of every GPU program in ~/.cache/mpv on the SD card and
+    # never clean them up, and each projection map warp is a new program (player/mapping.py): dragging
+    # a corner would leave hundreds behind. mpv 0.35 has no such cache and does not know the option,
+    # so it gets no line. (The list is read whole first: with pipefail, a grep -q that stops reading
+    # early would fail the test by killing mpv.)
+    if grep -Eq -- '^ *--gpu-shader-cache[[:space:]]' <<<"$(mpv --no-config --list-options 2>&1 || true)"; then
+        echo "gpu-shader-cache=no"
     fi
 } > "${MPV_BOARD_CONF}"
 MPV_RESTART=0

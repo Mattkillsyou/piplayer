@@ -45,7 +45,7 @@ def test_a_notice_is_shown_over_whatever_is_playing_and_goes_by_itself(cfg, mpv,
     monkeypatch.setattr(status_mod.time, "monotonic", lambda: now[0])
     screens.notice("Updating the player...", seconds=30.0)
     (add,) = mpv.overlays
-    assert add[:4] == ["overlay-add", 63, 0, 0] and add[4].endswith("notice.bgra")
+    assert add[:4] == ["overlay-add", 62, 0, 0] and add[4].endswith("notice.bgra")
     assert add[5:] == [0, "bgra", 1920, 1080, 1920 * 4]
     assert not screens.showing()        # an overlay, not a screen: the film keeps running behind it
     now[0] += 29
@@ -53,7 +53,7 @@ def test_a_notice_is_shown_over_whatever_is_playing_and_goes_by_itself(cfg, mpv,
     assert len(mpv.overlays) == 1
     now[0] += 2
     screens.tick()
-    assert mpv.overlays[1:] == [["overlay-remove", 63]]
+    assert mpv.overlays[1:] == [["overlay-remove", 62]]
 
 
 def test_now_playing_overlay_is_added_then_removed_after_deadline(cfg, mpv, screens, monkeypatch):
@@ -61,7 +61,7 @@ def test_now_playing_overlay_is_added_then_removed_after_deadline(cfg, mpv, scre
     monkeypatch.setattr(status_mod.time, "monotonic", lambda: now[0])
     screens.now_playing("Day", 3, "device-default")
     (add,) = mpv.overlays
-    assert add[:4] == ["overlay-add", 63, 0, 0] and add[4].endswith("nowplaying.bgra")
+    assert add[:4] == ["overlay-add", 62, 0, 0] and add[4].endswith("nowplaying.bgra")
     assert add[5:] == [0, "bgra", 1920, 1080, 1920 * 4]
     assert (cfg.manifest_path.parent / "screens" / "nowplaying.bgra").stat().st_size == 1920 * 1080 * 4
     now[0] += StatusScreens.NOWPLAYING_SECONDS - 0.5
@@ -70,7 +70,7 @@ def test_now_playing_overlay_is_added_then_removed_after_deadline(cfg, mpv, scre
     now[0] += 1
     screens.tick()
     screens.tick()
-    assert mpv.overlays[1:] == [["overlay-remove", 63]]      # removed exactly once
+    assert mpv.overlays[1:] == [["overlay-remove", 62]]      # removed exactly once
 
 
 def test_clear_forgets_without_stopping_mpv(mpv, screens):

@@ -191,7 +191,7 @@ def test_board_conf_puts_video_on_a_display_plane_on_videocore_iv(tmp_path, boar
     (data / ".config" / "mpv").mkdir(parents=True)
     prelude = "set -euo pipefail\n" + fake_proc(tmp_path, board)
     prelude += f'DATA_DIR="{_posix(data)}"\nSRC_DIR="{_posix(PLAYER_ROOT)}"\nUSER_NAME=projector\nchown() {{ :; }}\n'
-    prelude += "CAMERA_MIN_MEM_KB=900000\n"
+    prelude += "CAMERA_MIN_MEM_KB=900000\nmpv() { :; }\n"
     fn = caps_and_wyze_blocks()
     fn = fn[:fn.index("\n}\n") + 3]
     script = prelude + fn + "\npi_caps\n" + block + '\necho "MPV_RESTART=${MPV_RESTART}"\n'
@@ -210,6 +210,26 @@ def test_board_conf_puts_video_on_a_display_plane_on_videocore_iv(tmp_path, boar
     res = run_bash(script)
     assert "MPV_RESTART=0" in res.stdout and (data / ".config" / "mpv" / "board.conf").read_text() == board_conf
     assert (data / ".config" / "mpv" / "mpv.conf").read_text() == "vo=drm\n"
+
+
+@pytest.mark.parametrize("version", ["0.40", "0.35"])
+def test_board_conf_turns_mpvs_shader_cache_off_where_mpv_has_one(tmp_path, version):
+    """mpv 0.36 and newer keep every GPU program they compile on the SD card for good, and each projection map warp
+    is a new one; mpv 0.35 has no such cache and does not know the option, so its board.conf gets no line."""
+    block = SRC[SRC.index('echo "==> Installing mpv kiosk config"'):SRC.index('echo "==> Creating virtualenv"')]
+    data = tmp_path / "data"
+    (data / ".config" / "mpv").mkdir(parents=True)
+    options = " --gpu-shader-cache-dir         String (default: )\\n"
+    if version == "0.40":
+        options = " --gpu-shader-cache             Flag (default: yes)\\n" + options
+    prelude = "set -euo pipefail\n" + fake_proc(tmp_path, "pi4")
+    prelude += f'DATA_DIR="{_posix(data)}"\nSRC_DIR="{_posix(PLAYER_ROOT)}"\nUSER_NAME=projector\nchown() {{ :; }}\n'
+    prelude += f'CAMERA_MIN_MEM_KB=900000\nmpv() {{ [[ "$*" == "--no-config --list-options" ]] && printf "{options}"; }}\n'
+    fn = caps_and_wyze_blocks()
+    fn = fn[:fn.index("\n}\n") + 3]
+    run_bash(prelude + fn + "\npi_caps\n" + block)
+    lines = (data / ".config" / "mpv" / "board.conf").read_text().splitlines()
+    assert [ln for ln in lines if not ln.startswith("#")] == (["gpu-shader-cache=no"] if version == "0.40" else [])
 
 
 def test_mpv_unit_loads_board_conf_after_mpv_conf():

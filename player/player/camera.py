@@ -29,9 +29,12 @@ class CameraError(Exception):
     pass
 
 
-def grab_jpeg(rtsp_url: str) -> bytes:
+def grab_jpeg(rtsp_url: str, fast: bool = False) -> bytes:
     """One frame from the stream as JPEG bytes (see config.py for the two
-    PIPLAYER_CAMERA_* test hooks)."""
+    PIPLAYER_CAMERA_* test hooks). `fast` skips ffmpeg's stream probing, as the
+    Wyze bridge's own snapshots do: by default ffmpeg reads about 20 frames to
+    learn the frame rate and then hands back the first of them, a second old.
+    Only for a stream that describes itself up front (the bridge's does)."""
     snapshot_file = os.environ.get("PIPLAYER_CAMERA_SNAPSHOT_FILE")
     if snapshot_file:
         try:
@@ -42,9 +45,12 @@ def grab_jpeg(rtsp_url: str) -> bytes:
     else:
         ffmpeg = os.environ.get("PIPLAYER_CAMERA_FFMPEG") or "ffmpeg"
         cmd = [ffmpeg, "-nostdin", "-loglevel", "error"]
+        if fast:
+            cmd += ["-analyzeduration", "0", "-probesize", "32"]
         if rtsp_url.lower().startswith("rtsp://"):
             cmd += ["-rtsp_transport", "tcp"]      # ffmpeg rejects the option on non-RTSP inputs
-        cmd += ["-i", rtsp_url, "-frames:v", "1", "-q:v", "5", "-f", "image2", "-"]
+        cmd += ["-i", rtsp_url] + (["-map", "0:v:0"] if fast else [])
+        cmd += ["-frames:v", "1", "-q:v", "5", "-f", "image2", "-"]
         try:
             proc = subprocess.run(cmd, capture_output=True, timeout=CAPTURE_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as e:

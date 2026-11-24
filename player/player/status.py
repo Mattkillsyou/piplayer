@@ -12,7 +12,7 @@ log = logging.getLogger("piplayer.status")
 
 class StatusScreens:
     """Decides which status screen (if any) should be on the projector and pushes it to mpv."""
-    OVERLAY_ID = 63
+    OVERLAY_ID = 62     # under the projection map's calibration pattern (mapping.OVERLAY_ID): mpv draws by id
     NOWPLAYING_SECONDS = 8
 
     def __init__(self, cfg: PlayerConfig, mpv: MpvClient, version: str):

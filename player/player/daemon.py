@@ -13,6 +13,7 @@ from . import __version__, camera_config, tunnel, updater, usb
 from .camera import CameraCapture
 from .commands import _run_reboot, execute_commands
 from .config import load as load_config, PlayerConfig
+from .mapping import OVERLAY_ID as MAP_PATTERN_OVERLAY, ProjectionMap, map_supported
 from .mpv_client import MpvClient
 from .projector import Projector
 from .screenshots import ScreenshotScheduler, capture_and_upload
@@ -326,6 +327,7 @@ class PlayerState:
     last_auto_update: datetime | None = None   # when this daemon last started a nightly update-player
     camera_config_version: int | None = None   # manifest camera_config_version applied last (None: fetch on start)
     projector: Projector = field(default_factory=Projector)   # power state/error + last auto `want` applied
+    projection_map: ProjectionMap | None = None   # the warp (warp.json) and the Map session: main() makes it
 
 
 def _age_text(since: float | None) -> str:
@@ -421,6 +423,8 @@ def _reconcile_mpv(cfg: PlayerConfig, mpv: MpvClient, state: PlayerState,
             mpv.set_property("playlist-pos", int(pos))
         if screens is not None:
             screens.clear()       # the new instance starts black; the right screen is re-shown below
+    if state.projection_map is not None:
+        state.projection_map.push(mpv)     # once per mpv instance, whatever it plays, like the overrides below
 
     # No internet for a minute and a USB stick in: play the stick (the website's playlist comes back by
     # itself below once the website answers again, or once the stick is pulled out).
@@ -530,6 +534,9 @@ def run_cycle(cfg: PlayerConfig, mpv: MpvClient, state: PlayerState,
         status["camera_error"] = camera.error   # "" clears the console's last error
     status["projector_state"] = state.projector.state
     status["projector_error"] = state.projector.error     # "" clears the console's last error
+    supported = map_supported(mpv)
+    if supported is not None:                # mpv down: the console keeps the last answer
+        status["map_supported"] = int(supported)
     pending_update = updater.pending_status(cfg)     # outcome of the last update-*.sh run, reported once
     if pending_update is not None:
         status["update_status"] = pending_update.param
@@ -628,6 +635,8 @@ def run_cycle(cfg: PlayerConfig, mpv: MpvClient, state: PlayerState,
         if camera is not None:
             camera_config.maybe_apply(cfg, manifest, camera, state)
         tunnel.maybe_apply(cfg, manifest)
+        if state.projection_map is not None:
+            state.projection_map.follow(mpv, manifest, camera)
 
         # Take + upload screenshot if due
         if screenshot is not None and screenshot.due() and mpv.is_alive():
@@ -682,6 +691,10 @@ def main() -> int:
         last_manifest=load_local_manifest(cfg),
         backoff=cfg.poll_interval_seconds,
     )
+    state.projection_map = ProjectionMap(cfg)
+    # mpv outlives this daemon: a calibration pattern that a daemon killed mid-calibration left up goes now
+    mpv.command("overlay-remove", MAP_PATTERN_OVERLAY)
+    state.projection_map.push(mpv)           # warp.json: on the wall before the first sync, offline too
     if state.last_manifest:
         log.info("loaded cached manifest from %s", cfg.manifest_path)
     elif mpv_ready:
@@ -703,6 +716,7 @@ def main() -> int:
             state.force_verify = True
 
     camera.stop()
+    state.projection_map.stop()
     log.info("piplayer stopped")
     return 0
 

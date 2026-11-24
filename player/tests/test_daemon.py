@@ -1023,3 +1023,56 @@ def test_an_overlay_mpv_left_on_the_copy_decoder_by_the_old_daemon_is_put_back(c
     state = fresh_state(cfg)
     run_cycle(cfg, client, state)
     assert sets(mpv, "hwdec")[:1] == [daemon.MPV_HWDEC_OVERLAY]
+
+
+# ---------------------------------------------------------- projection map ---
+
+MAP_QUAD = [[0.1, 0.05], [0.92, 0.12], [0.85, 0.95], [0.05, 0.88]]
+
+
+def glsl_shaders(mpv):
+    return [c[2] for c in mpv.commands("set_property") if c[1] == "glsl-shaders"]
+
+
+def test_the_console_warp_reaches_every_mpv_and_goes_with_a_reset(cfg, cms, mpv, client):
+    """The manifest's "map": {"warp": ...} becomes one shader for each mpv instance; no "map" key (Reset on
+    the console) is no shader at all. map_supported goes up with every sync while mpv answers."""
+    from player.mapping import ProjectionMap
+    seed_local(cfg, cms, ["a.mp4"])
+    state = fresh_state(cfg)
+    state.projection_map = ProjectionMap(cfg)
+    run_cycle(cfg, client, state)
+    assert glsl_shaders(mpv) == [[]] and cms.sync_calls[-1]["map_supported"] == "1"
+    cms.manifest["map"] = {"warp": {"corners": MAP_QUAD, "masks": []}}
+    run_cycle(cfg, client, state)
+    run_cycle(cfg, client, state)
+    [path] = glsl_shaders(mpv)[-1]
+    assert len(glsl_shaders(mpv)) == 2 and path.endswith(".glsl")           # applied once, the cycle it came
+    mpv.restart()
+    run_cycle(cfg, client, state)
+    assert glsl_shaders(mpv)[-1] == [path] and len(glsl_shaders(mpv)) == 3   # a new mpv gets it again
+    cms.manifest.pop("map")
+    run_cycle(cfg, client, state)
+    assert glsl_shaders(mpv)[-1] == []
+    mpv.props["gpu-hwdec-interop"] = "drmprime-overlay"                     # a Pi 0-3
+    run_cycle(cfg, client, state)
+    assert cms.sync_calls[-1]["map_supported"] == "0"
+    mpv.alive = False
+    run_cycle(cfg, client, state)
+    assert "map_supported" not in cms.sync_calls[-1]                         # unknown: the console keeps "0"
+
+
+def test_an_offline_start_puts_the_saved_warp_back_not_the_cached_manifest_one(cfg, cms, mpv, client):
+    """manifest.json is only rewritten when the playlist changes, so its "map" can be old: warp.json counts."""
+    from pathlib import Path
+    from player.mapping import ProjectionMap, check, shader_text
+    cms.manifest["map"] = {"warp": {"corners": [[0, 0], [1, 0], [1, 1], [0, 1]]}}
+    seed_local(cfg, cms, ["a.mp4"])
+    ProjectionMap(cfg).set({"corners": MAP_QUAD})                            # the last run's warp
+    cms.unreachable = True
+    state = fresh_state(cfg)
+    state.projection_map = ProjectionMap(cfg)
+    run_cycle(cfg, client, state)
+    [[path]] = glsl_shaders(mpv)
+    assert Path(path).read_text() == shader_text(check({"corners": MAP_QUAD}))
+    assert names(mpv) == ["a.mp4"]
