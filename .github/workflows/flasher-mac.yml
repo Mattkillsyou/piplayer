@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14        # Apple Silicon
+          - runner: macos-15        # Apple Silicon (macos-14 is retired: "configuration not supported", 1 Dec 2026)
             arch: arm64
           - runner: macos-15-intel  # the last Intel image GitHub offers (macos-13 is retired)
             arch: intel
