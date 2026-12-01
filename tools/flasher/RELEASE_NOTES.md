@@ -1,5 +1,20 @@
 # Release notes for the SD Flasher
 
+## v0.7.10 · Capybara
+
+A new card no longer changes a Pi's own start-up firmware. Raspberry Pi OS rewrites the firmware chip of an
+older Pi 4 by itself after a card's first start; cards made by the flasher now switch that off, and write the
+Pi's firmware version into firstrun.log on the card.
+
+The Wi-Fi list leaves out the networks a Raspberry Pi can't join, and FLASH refuses one that is typed in or
+remembered: a WPA3-only network (many new routers have one, often on 5 or 6 GHz), a 6 GHz-only network, an
+enterprise sign-in network, an old WEP network, and for a Zero 2 W a 5 GHz-only one. A card made for one of
+those never got online and waited at step 2 for good. The log names each network left out and why. FLASH asks
+first when a name's capitals differ from a network in range, or when a Pi 3 or Zero is given a 5 GHz-only
+network. Refresh scans again instead of showing the old list. The Mac list is not filtered.
+
+While a card is being written, Windows no longer pops up "You need to format the disk".
+
 ## v0.7.9 · Bunny
 
 New SD cards point projectors at the console's new address, https://projection5000.com. Projectors
