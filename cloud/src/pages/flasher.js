@@ -5,8 +5,8 @@
 import * as auth from "../auth.js";
 import { layout } from "./layout.js";
 
-export const FLASHER_VERSION = "0.7.9";
-export const FLASHER_NAME = "Bunny";
+export const FLASHER_VERSION = "0.7.10";
+export const FLASHER_NAME = "Capybara";
 export const RELEASE = `https://github.com/Mattkillsyou/piplayer/releases/download/v${FLASHER_VERSION}`;
 
 function flasherPage(ctx) {
