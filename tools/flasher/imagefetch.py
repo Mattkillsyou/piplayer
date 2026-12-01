@@ -12,6 +12,11 @@ LATEST_URLS = {"arm64": "https://downloads.raspberrypi.com/raspios_lite_arm64_la
                "armhf": "https://downloads.raspberrypi.com/raspios_lite_armhf_latest"}
 LATEST_URL = LATEST_URLS["arm64"]
 USER_AGENT = "Projection5000-SD-Flasher/1.0"
+# The image every release build bundles (build.ps1, build_mac.sh, the flasher-mac workflow). Pinned on purpose:
+# Raspberry Pi's "latest" moves by itself, and a new image ships only after real cards have started from it.
+BUNDLE_URL = ("https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-09-15/"
+              "2026-09-15-raspios-trixie-arm64-lite.img.xz")
+BUNDLE_SHA256 = "cdf4f3bfac35ae947b46e4e767f935453810549779ac3290e05a6754aee627e5"
 
 
 class Cancelled(Exception):
@@ -155,3 +160,16 @@ def sha256_file(path) -> str:
 
 def verify_sha256(path, expected: str) -> bool:
     return sha256_file(path) == expected.strip().lower()
+
+
+def bundle_image(progress_cb=None) -> Path:
+    """The pinned BUNDLE_URL image for a release build: the cached copy when its sha256 is BUNDLE_SHA256, else
+    downloaded and checked against it."""
+    dest = cached_path(Path(urllib.parse.urlparse(BUNDLE_URL).path).name)
+    if not (dest.exists() and verify_sha256(dest, BUNDLE_SHA256)):
+        download(BUNDLE_URL, dest, progress_cb)
+        if not verify_sha256(dest, BUNDLE_SHA256):
+            dest.unlink(missing_ok=True)
+            raise FetchError(f"{dest.name} does not match the pinned sha256 {BUNDLE_SHA256}")
+    remember_sha256(dest, BUNDLE_SHA256)
+    return dest

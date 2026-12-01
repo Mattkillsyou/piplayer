@@ -83,16 +83,12 @@ if ($env:FLASHER_NO_BUNDLE -ne '1') {
     if ($env:FLASHER_IMAGE -and -not (Test-Path $env:FLASHER_IMAGE)) { throw "FLASHER_IMAGE not found: $env:FLASHER_IMAGE" }
     $env:FLASHER_EXE = $exe
     $embed = @'
-import os, threading
-import bundle, flasher, windisk
+import os
+import bundle, imagefetch, windisk
 exe, image = os.environ["FLASHER_EXE"], os.environ.get("FLASHER_IMAGE")
 if not image:
-    # Same path as the tool's "latest" mode: official redirect, .sha256 check, %LOCALAPPDATA% cache.
-    seen = set()
-    def progress(pct, text):
-        if int(pct) // 10 not in seen:
-            seen.add(int(pct) // 10); print("  " + text, flush=True)
-    image, _ = flasher.obtain_image({"image_mode": "latest"}, print, progress, threading.Event())
+    # The pinned imagefetch.BUNDLE_URL (sha256 checked), from the %LOCALAPPDATA% cache when it is there.
+    image = str(imagefetch.bundle_image())
 windisk.check_image_magic(image)
 if "armhf" in os.path.basename(image).lower():
     raise SystemExit(f"refusing to embed {os.path.basename(image)}: the bundled image serves the 64-bit models "

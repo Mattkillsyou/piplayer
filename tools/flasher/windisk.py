@@ -146,22 +146,33 @@ def check_disk(d: dict) -> None:
 def clear_disk(number: int, unique_id: str = "") -> None:
     """Remove every partition so no volume is mounted; Windows only blocks raw writes inside mounted volumes.
 
-    The disk is then given an empty MBR in the same PowerShell call. A RAW removable disk is what Windows
-    shows as one unformatted volume under the reader's drive letter, and Explorer then asks "You need to
-    format the disk in drive E:" while the card is being written; an empty partition table is a disk with
-    nothing on it, which gets no drive letter at all. Best effort: write_image puts the same empty table
-    in sector 0 itself, so a Windows that refuses Initialize-Disk here only leaves a shorter window."""
+    A RAW removable disk is what Windows shows as one unformatted volume under the reader's drive letter,
+    and Explorer then asks "You need to format the disk in drive E:"; an empty partition table is a disk
+    with nothing on it, which gets no drive letter at all. So an MBR card loses its partitions one by one
+    and keeps its table, never RAW (Clear-Disk first and Initialize-Disk right after still let Explorer
+    catch the RAW moment: seen on 30 Nov 2026). A GPT card, or a partition Windows will not remove on its
+    own, goes through Clear-Disk and Initialize-Disk in one PowerShell call. Best effort: write_image puts
+    the same empty table in sector 0 itself, so a Windows that refuses Initialize-Disk here only leaves a
+    shorter window."""
     n = int(number)
     target = f"-UniqueId {_ps_str(unique_id)}" if unique_id else f"-Number {n}"
     init = f"try {{ Initialize-Disk {target} -PartitionStyle MBR -ErrorAction Stop }} catch {{}}; exit 0"
     # Clear-Disk leaves the disk RAW and fails with "The disk has not been initialized" (41000) when it
     # already is (factory-blank card, diskpart clean, or a previous run that failed after this step).
-    if partition_style(n) == "RAW":
+    style = partition_style(n)
+    if style == "RAW":
         try:
             _ps(init, timeout=60)
         except DiskError:
             pass  # a stuck storage provider: write_image puts the empty table in sector 0 itself
         return
+    if style == "MBR":
+        try:
+            _ps(f"Get-Disk {target} -ErrorAction Stop | Get-Partition -ErrorAction SilentlyContinue | "
+                "Remove-Partition -Confirm:$false -ErrorAction Stop; exit 0", timeout=180)
+            return
+        except DiskError:
+            pass  # e.g. a volume still in use: the whole-disk clear below
     _ps(f"Clear-Disk {target} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop; {init}", timeout=180)
 
 

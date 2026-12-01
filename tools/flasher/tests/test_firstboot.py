@@ -85,6 +85,16 @@ def test_firstrun_contents_and_quoting():
     assert positions == sorted(positions)
 
 
+def test_firstrun_never_lets_the_card_rewrite_the_bootloader():
+    """Raspberry Pi OS rewrites an older Pi 4's bootloader EEPROM from rpi-eeprom-update.service; a card masks it as
+    its first real step (multi-user.target, which starts the service, only comes after firstrun's reboot), counts
+    a failed mask, and logs the Pi's bootloader version."""
+    s = firstboot.render_firstrun(cfg())
+    assert "run systemctl mask rpi-eeprom-update.service" in s
+    assert "vcgencmd bootloader_version 2>/dev/null | sed 's/^/  bootloader: /'" in s
+    assert s.index('"Step 1 of 4: first start"') < s.index("rpi-eeprom-update.service") < s.index("# hostname")
+
+
 def test_setup_screen_in_firstrun_and_provision():
     """No login prompt on the HDMI console: getty@tty1 is masked before anything else, the console font is
     guarded, and the branded screen function plus each step text land in the right order."""
@@ -96,7 +106,7 @@ def test_setup_screen_in_firstrun_and_provision():
     positions = [s.index(m) for m in marks]
     assert positions == sorted(positions), marks
     assert s.count("Lat15-TerminusBold32x16.psf.gz") == 1
-    assert "run systemctl mask" not in s  # cosmetic: never counted as a failed step
+    assert "run systemctl mask --now getty" not in s  # cosmetic: never counted as a failed step
     p = firstboot.render_provision(cfg())
     marks = ["screen() {", "\nscreen_init\n", '"Step 2 of 4: joining the network"',
              '"$(network_hint)"', "install-player.sh",
@@ -631,7 +641,7 @@ def _run_firstrun(tmp_path, c, stubs=()):
          .replace("/etc/ssh/", tmp + "/etc-ssh/")
          .replace("/etc/sudoers.d", tmp + "/etc-sudoers")
          .replace("/etc/NetworkManager/", tmp + "/etc-nm/")
-         .replace("run systemctl enable", "run true systemctl enable"))
+         .replace("run systemctl ", "run true systemctl "))
     (boot / "firstrun.sh").write_bytes(s.encode())
     (boot / "projection5000-provision.sh").write_bytes(b"#!/bin/bash\nDEVICE_TOKEN=supersecrettoken0000\n")
     (boot / firstboot.PLAYER_ARCHIVE).write_bytes(b"tarball")

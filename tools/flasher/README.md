@@ -35,7 +35,13 @@ the box's place, under one line above the panel: "Signed in as <you>" with
    choice is remembered.
 2. **Wi-Fi network and password**. The network box lists the networks this
    PC currently sees (strongest first, the one it is connected to at the top;
-   Refresh rescans). Picking one that this PC has a saved profile for fills
+   Refresh rescans), except, on Windows, those a Raspberry Pi can't join:
+   WPA3-only, 6 GHz-only and enterprise (802.1X) networks are left out and
+   named in the log (for a Zero 2 W also 5 GHz-only ones), and FLASH refuses
+   one that is typed or remembered. A WPA2/WPA3 network is fine: the card's
+   pre-hashed key joins it over WPA2. A name whose capitals differ from a
+   network in range, or a 5 GHz-only network for a Pi 3 or Zero, makes FLASH
+   ask first. The Mac list is not filtered. Picking one that this PC has a saved profile for fills
    the password too ("password from this computer" in grey; the hint goes
    away as soon as you edit it). A network that is not listed can be typed in as
    before. Leave both blank for a wired Pi.
@@ -409,8 +415,12 @@ modules on any system with `diskutil`, `authopen`, `system_profiler`,
    and sector 0 is read back, and a card that does not keep it fails the
    flash.
 
-On the Pi, `firstrun.sh` runs once as root (hostname, user, SSH key, Wi-Fi or
-static address, timezone, keyboard), logs the exit status of every step to
+On the Pi, `firstrun.sh` runs once as root (boot firmware lock, hostname,
+user, SSH key, Wi-Fi or static address, timezone, keyboard). The first step
+masks `rpi-eeprom-update.service`, so a card never rewrites the Pi's
+bootloader EEPROM (Raspberry Pi OS updates an older Pi 4's on its first full
+start and after OS updates), and writes `vcgencmd bootloader_version` into the
+log. It logs the exit status of every step to
 `firstrun.log`, moves the provisioning script and the player archive off the
 FAT partition (root-only), installs a systemd service, zero-fills and deletes
 its own copies of the secrets and writes `firstrun.ok` when every step
@@ -443,10 +453,13 @@ to disk. `--selfcheck` prints which image is inside:
 `bundled image: <name> <bytes> bytes sha256 <hex> (trailer ok)`; the details
 log names it at flash time ("Using bundled image <name> ...").
 
-To rebuild with a newer image, run `build.ps1` again: it resolves the official
-"latest" redirect, downloads into the tool's own cache
-(`%LOCALAPPDATA%\Projection5000\images`, so a second build does not download
-again), verifies the `.sha256` and embeds it. `$env:FLASHER_IMAGE = 'C:\path\to\x.img.xz'`
+The bundled image is pinned: `BUNDLE_URL` and `BUNDLE_SHA256` in
+`imagefetch.py` (Raspberry Pi OS Lite 64-bit 2026-09-15), never the moving
+"latest", so a build only ships an image real cards have started from. To move
+to a newer image, change both after testing cards made from it. `build.ps1`
+downloads it into the tool's own cache (`%LOCALAPPDATA%\Projection5000\images`,
+so a second build does not download again), checks the pinned sha256 and embeds
+it; `build_mac.sh` and the Mac workflow do the same. `$env:FLASHER_IMAGE = 'C:\path\to\x.img.xz'`
 embeds that file instead (offline or pinned builds); `$env:FLASHER_NO_BUNDLE = '1'`
 builds the small exe without an image (every model's image is then
 downloaded). The exe is about 550 MB with the image inside.
@@ -646,8 +659,14 @@ accepted for LAN addresses, `.local` names and localhost; anything else must be
   /inheritance:r /grant:r "%USERNAME%:F"`.
 - **Wrong Wi-Fi password / SSID**: nothing to fix on the card after the fact,
   re-flash it.
+- **The Pi's network is not in the list**: the log says why ("Not in the
+  Wi-Fi list, a Raspberry Pi can't join them: ghosts in the wifi (WPA3
+  only)"). Use the router's WPA2/WPA3 network, or switch that network to
+  WPA2/WPA3 in the router. The list reads each access point's own security
+  announcement through the WLAN API; netsh shows "WPA3-Personal" for both
+  kinds and cannot tell them apart.
 - **The network list is empty** ("type the network name"): the scan comes
-  from `netsh wlan show networks`; there is no Wi-Fi adapter, it is off, or
+  from the WLAN API, else `netsh wlan show networks`; there is no Wi-Fi adapter, it is off, or
   the Wireless AutoConfig service is not running. On a non-English Windows
   the output may not be recognised at all: type the network name, everything
   else works the same. The saved password is read from `netsh wlan show

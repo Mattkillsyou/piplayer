@@ -66,14 +66,13 @@ jobs:
         # -v and a per-test timeout: a test that hangs on a Mac (a dialog, a tool that waits) names itself.
         run: python -m pytest -v -p no:cacheprovider --timeout=120 --timeout-method=thread
 
-      - name: Resolve the Raspberry Pi OS image (name and sha256, for the cache key)
+      - name: The pinned Raspberry Pi OS image (name and sha256, for the cache key)
         id: image
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
-          import imagefetch
-          url, name = imagefetch.resolve_latest(imagefetch.LATEST_URLS["arm64"])
-          print(f"name={name}")
-          print(f"sha256={imagefetch.fetch_sha256(url)}")
+          import posixpath, imagefetch
+          print(f"name={posixpath.basename(imagefetch.BUNDLE_URL)}")
+          print(f"sha256={imagefetch.BUNDLE_SHA256}")
           PY
           cat "$GITHUB_OUTPUT"
 

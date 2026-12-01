@@ -156,16 +156,34 @@ def test_clear_disk_skips_raw(monkeypatch):
     monkeypatch.setattr(windisk, "_ps", hung)
     windisk.clear_disk(2)   # best effort: a stuck storage provider does not fail the flash
 
+    # 30 Nov 2026: an MBR card keeps its table, its partitions removed one by one; never RAW, so Explorer has
+    # no unformatted drive to offer to format.
     scripts.clear()
     monkeypatch.setattr(windisk, "_ps", lambda script, timeout=120: (scripts.append(script), "MBR\n")[1])
     windisk.clear_disk(2)
-    assert any(s.startswith("Clear-Disk -Number 2 -RemoveData -RemoveOEM") for s in scripts)
-    # in the same PowerShell call, so the disk is RAW for milliseconds, and never fatal
-    assert any("-ErrorAction Stop; try { Initialize-Disk -Number 2 -PartitionStyle MBR" in s and s.endswith("exit 0")
-               for s in scripts)
+    assert any(s.startswith("Get-Disk -Number 2 -ErrorAction Stop | Get-Partition -ErrorAction SilentlyContinue | "
+                            "Remove-Partition -Confirm:$false -ErrorAction Stop") for s in scripts)
+    assert not any("Clear-Disk" in s or "Initialize-Disk" in s for s in scripts)
     scripts.clear()
     windisk.clear_disk(2, "USBSTOR\\DISK&VEN_X\\0'1&0:")
-    assert any(s.startswith("Clear-Disk -UniqueId 'USBSTOR\\DISK&VEN_X\\0''1&0:' -RemoveData") for s in scripts)
+    assert any(s.startswith("Get-Disk -UniqueId 'USBSTOR\\DISK&VEN_X\\0''1&0:' -ErrorAction Stop") for s in scripts)
+
+    # A partition Windows will not remove on its own, or a GPT card: Clear-Disk and Initialize-Disk in the same
+    # PowerShell call, so the disk is RAW for milliseconds, and never fatal.
+    def refuses(script, timeout=120):
+        scripts.append(script)
+        if "Remove-Partition" in script:
+            raise windisk.DiskError("The requested access path is already in use.")
+        return "MBR\n"
+
+    for style, fake in (("MBR", refuses), ("GPT", lambda script, timeout=120: (scripts.append(script), "GPT\n")[1])):
+        scripts.clear()
+        monkeypatch.setattr(windisk, "_ps", fake)
+        windisk.clear_disk(2)
+        assert any(s.startswith("Clear-Disk -Number 2 -RemoveData -RemoveOEM") for s in scripts), style
+        assert any("-ErrorAction Stop; try { Initialize-Disk -Number 2 -PartitionStyle MBR" in s
+                   and s.endswith("exit 0") for s in scripts), style
+    assert not any("Remove-Partition" in s for s in scripts)  # GPT: straight to the whole-disk clear
 
 
 GET_DISK_ROW = {"Number": 2, "FriendlyName": " Generic MassStorageClass ", "BusType": "USB", "Size": 31914983424,

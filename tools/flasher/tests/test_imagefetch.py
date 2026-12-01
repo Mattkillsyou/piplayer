@@ -1,5 +1,6 @@
 import hashlib
 import http.server
+import os
 import threading
 
 import pytest
@@ -61,6 +62,29 @@ def test_resolve_download_verify(server, tmp_path):
     assert not (tmp_path / (name + ".part")).exists()
     assert imagefetch.verify_sha256(dest, FAKE_SHA)
     assert not imagefetch.verify_sha256(dest, "0" * 64)
+
+
+def test_bundle_image_is_pinned_and_checked(server, monkeypatch):
+    """Release builds embed imagefetch.BUNDLE_URL, never "latest": downloaded once and checked against the pinned
+    sha256, reused from the cache, refused (and removed) when the bytes differ. Both build scripts and the Mac
+    workflow go through the pin."""
+    monkeypatch.setattr(imagefetch, "BUNDLE_URL", f"{server}/raspios/{NAME}")
+    monkeypatch.setattr(imagefetch, "BUNDLE_SHA256", FAKE_SHA)
+    dest = imagefetch.bundle_image()
+    assert dest.name == NAME and dest.read_bytes() == FAKE
+    real_download = imagefetch.download
+    monkeypatch.setattr(imagefetch, "download", lambda *a, **k: pytest.fail("the cached copy was not reused"))
+    assert imagefetch.bundle_image() == dest
+    monkeypatch.setattr(imagefetch, "download", real_download)
+    monkeypatch.setattr(imagefetch, "BUNDLE_SHA256", "0" * 64)  # the published bytes no longer match the pin
+    with pytest.raises(imagefetch.FetchError):
+        imagefetch.bundle_image()
+    assert not dest.exists()
+    here = os.path.dirname(os.path.abspath(imagefetch.__file__))
+    for f in ("build.ps1", "build_mac.sh", os.path.join("..", "..", ".github", "workflows", "flasher-mac.yml")):
+        with open(os.path.join(here, f), encoding="utf-8") as fh:
+            text = fh.read()
+        assert "BUNDLE_" in text and "LATEST_URLS" not in text and '"image_mode": "latest"' not in text, f
 
 
 def test_download_cancel_and_404(server, tmp_path):

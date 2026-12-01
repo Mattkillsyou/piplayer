@@ -1853,6 +1853,76 @@ def test_a_network_without_a_password_is_refused_if_secured_and_asked_about_othe
     root.destroy()
 
 
+def test_the_wifi_list_offers_only_networks_a_pi_can_join(monkeypatch):
+    """30 Nov 2026: the list offered "ghosts in the wifi", the router's WPA3-only network, and the cards made for
+    it never joined. It is left out (and logged); remembered or typed, or in other capitals, FLASH refuses it.
+    Other capitals of a network a Pi can join: FLASH asks (the card may be for a network elsewhere)."""
+    monkeypatch.setattr(flasher.disk, "list_disks", lambda: [])
+    nets = [{"ssid": "ghosts in the wifi", "signal": 79, "auth": "Secured", "pi_ok": False, "why": "WPA3 only",
+             "band24": False},
+            {"ssid": "ghost in the wifi", "signal": 77, "auth": "Secured", "pi_ok": True, "why": "", "band24": True},
+            {"ssid": "Home-5G", "signal": 70, "auth": "Secured", "pi_ok": True, "why": "", "band24": False},
+            {"ssid": "Cafe", "signal": 40, "auth": "Open"}]  # a netsh entry: nothing known, listed
+    monkeypatch.setattr(flasher, "wifi", fake_wifi(nets, current="ghosts in the wifi"))
+    _signed_in(monkeypatch)
+    root = _root()
+    app = flasher.App(root)
+    app.baked_key = KEY
+    app.v["pi_model"].set("pi4")
+    assert _pump(root, app, lambda: list(app.ssid_box["values"]) == ["ghost in the wifi", "Home-5G", "Cafe"])
+    assert "Not in the Wi-Fi list, a Raspberry Pi can't join them: ghosts in the wifi (WPA3 only)." in _log(app)
+    for ssid in ("ghosts in the wifi", "Ghosts in the Wifi"):  # 15 Nov 2026: the other capitals came this way
+        _fill(app, ssid=ssid, image_mode="latest")
+        assert app.errors().get("ssid") == ("A Raspberry Pi can't join ghosts in the wifi (WPA3 only). "
+                                            "Pick a network from the list."), ssid
+    for ssid in ("ghost in the wifi", "Ghost In The Wifi", "Home-5G", "Cafe", "Typed Net", ""):
+        _fill(app, ssid=ssid, wifi_password="wp123456" if ssid else "", image_mode="latest")
+        assert "ssid" not in app.errors(), ssid
+    # A Zero 2 W has no 5 GHz: the list drops Home-5G and FLASH refuses it.
+    app.v["pi_model"].set("zero2")
+    assert list(app.ssid_box["values"]) == ["ghost in the wifi", "Cafe"]
+    _fill(app, ssid="Home-5G", image_mode="latest")
+    assert app.errors().get("ssid") == ("A Raspberry Pi Zero 2 W can't join Home-5G (5 GHz only). "
+                                        "Pick a network from the list.")
+    # Other capitals of a joinable network, or 5 GHz only for a Pi 3 (the 3 B has no 5 GHz): FLASH asks first.
+    flashed, asked = [], []
+    app._run_flash = lambda v: flashed.append(v["ssid"])
+    app.v["dry_run"].set(True)
+    monkeypatch.setattr(flasher.messagebox, "askyesno", lambda *a, **k: asked.append(a[1]) or False)
+    app.v["pi_model"].set("pi4")
+    _fill(app, ssid="Ghost In The Wifi", image_mode="latest")
+    app.on_flash()
+    assert asked == ["This computer sees ghost in the wifi, not Ghost In The Wifi. Wi-Fi names are case-sensitive."
+                     "\n\nMake the card for Ghost In The Wifi?"] and flashed == []
+    assert _shown_errors(app) == {"ssid": "Pick the network from the list."}
+    asked.clear()
+    app.v["wifi_hidden"].set(True)  # a hidden network is never in the scan: nothing to compare
+    app.on_flash()
+    assert asked == [] and _pump(root, app, lambda: flashed == ["Ghost In The Wifi"])
+    app.worker.join(5)
+    app.v["wifi_hidden"].set(False)
+    app.v["pi_model"].set("pi3")
+    _fill(app, ssid="Home-5G", image_mode="latest")
+    app.on_flash()
+    assert asked == ["Home-5G is 5 GHz only, and a Raspberry Pi 3 Model B only has 2.4 GHz Wi-Fi."
+                     "\n\nMake the card anyway?"] and flashed == ["Ghost In The Wifi"]
+    assert _shown_errors(app) == {"ssid": "Pick a network with 2.4 GHz from the list."}
+    root.destroy()
+
+
+def test_wifi_hint_when_no_network_in_range_suits_a_pi(monkeypatch):
+    """Everything in range is WPA3-only or enterprise while this PC is on Wi-Fi: the scan worked, so the
+    hint says to type the name, not to turn on Location; the log says why each one is left out."""
+    monkeypatch.setattr(flasher.disk, "list_disks", lambda: [])
+    nets = [{"ssid": "Corp", "signal": 70, "auth": "Secured", "pi_ok": False, "why": "enterprise sign-in"}]
+    monkeypatch.setattr(flasher, "wifi", fake_wifi(nets, current="Corp"))
+    root = _root()
+    app = flasher.App(root)
+    assert _pump(root, app, lambda: app.ssid_hint.cget("text") == "type the network name")
+    assert list(app.ssid_box["values"]) == [] and "Corp (enterprise sign-in)" in _log(app)
+    root.destroy()
+
+
 def test_the_remembered_network_gets_its_saved_password_at_start_up(monkeypatch):
     monkeypatch.setattr(flasher, "STARTUP_PASSWORD_LOOKUP", True)
     monkeypatch.setattr(flasher.disk, "list_disks", lambda: [])

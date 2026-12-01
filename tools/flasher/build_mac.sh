@@ -6,7 +6,7 @@
 #   FLASHER_CONSOLE_URL  bakes the console the app talks to into console.json (never shown; without it the
 #                        product default https://projection5000.com applies)
 #   FLASHER_ENROLL_KEY   bakes an enrollment key for an offline build (needs the URL); never for a public release
-#   FLASHER_IMAGE        a local .img.xz to embed instead of downloading the latest Raspberry Pi OS Lite (64-bit)
+#   FLASHER_IMAGE        a local .img.xz to embed instead of the pinned imagefetch.BUNDLE_URL image
 #   FLASHER_NO_BUNDLE=1  build without an embedded image (every model's image is then downloaded at flash time)
 #   FLASHER_SIGN_IDENTITY  "-" (default: ad hoc) or a "Developer ID Application: ..." identity from the keychain;
 #                        with a real identity the signature carries the hardened runtime and a timestamp, as
@@ -106,16 +106,12 @@ PY
 if [ "${FLASHER_NO_BUNDLE:-}" != "1" ]; then
     if [ -n "${FLASHER_IMAGE:-}" ] && [ ! -f "$FLASHER_IMAGE" ]; then echo "FLASHER_IMAGE not found: $FLASHER_IMAGE" >&2; exit 1; fi
     FLASHER_BUNDLE="$app/Contents/Resources/bundle.bin" "$python" - <<'PY'
-import os, threading
-import bundle, flasher, windisk
+import os
+import bundle, imagefetch, windisk
 out, image = os.environ["FLASHER_BUNDLE"], os.environ.get("FLASHER_IMAGE")
 if not image:
-    # Same path as the tool's "latest" mode: official redirect, .sha256 check, the Application Support cache.
-    seen = set()
-    def progress(pct, text):
-        if int(pct) // 10 not in seen:
-            seen.add(int(pct) // 10); print("  " + text, flush=True)
-    image, _ = flasher.obtain_image({"image_mode": "latest"}, print, progress, threading.Event())
+    # The pinned imagefetch.BUNDLE_URL (sha256 checked), from the Application Support cache when it is there.
+    image = str(imagefetch.bundle_image())
 windisk.check_image_magic(image)
 if "armhf" in os.path.basename(image).lower():
     raise SystemExit(f"refusing to embed {os.path.basename(image)}: the bundled image serves the 64-bit models "

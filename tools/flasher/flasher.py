@@ -511,6 +511,8 @@ class App:
         self._installing = False  # an update is being handed to the installer: no second check or download
         # What the last scan saw: a secured network needs its password, an open one none (anything else: FLASH asks).
         self.open_networks, self.secured_networks = set(), set()
+        self.networks = {}  # the last scan by name; pi_ok False: a Pi can't join it (why says what stops it)
+        self._scan = None  # (nets, current) of the last scan: the model box filters the list again
         self._pw_for = None  # the network whose saved password filled the box (None: empty or typed)
         self._build()
         self._apply_settings(load_settings())
@@ -790,6 +792,8 @@ class App:
             return
         self.model_box.current(pimodel.MODELS.index(m))
         self.model_hint.configure(text=m.hint)
+        if self._scan:  # a Zero 2 W lists only networks with 2.4 GHz
+            self._show_networks(*self._scan, quiet=True)
 
     def _toggle_advanced(self):
         if not self.adv_btn.winfo_manager():
@@ -1219,22 +1223,44 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _show_networks(self, nets, current):
+    def _show_networks(self, nets, current, quiet: bool = False):
+        self._scan = (nets, current)
         auth = {n["ssid"]: (n.get("auth") or "").strip().lower() for n in nets}
         self.open_networks = {s for s, a in auth.items() if a == "open"}
         self.secured_networks = {s for s, a in auth.items() if a not in ("", "open")}
-        names = [n["ssid"] for n in nets]
+        self.networks = {n["ssid"]: n for n in nets}
+        # Only what a Pi can join: the list once offered the router's WPA3-only network (30 Nov 2026).
+        names = [n["ssid"] for n in nets if not self._pi_problem(n)]
+        left_out = [f'{n["ssid"]} ({self._pi_problem(n)})' for n in nets if self._pi_problem(n)]
+        if left_out and not quiet:
+            self.log("Not in the Wi-Fi list, a Raspberry Pi can't join them: " + ", ".join(left_out) + ".")
         if current in names:
             names.remove(current)
             names.insert(0, current)
         self.ssid_box["values"] = names
         if names:
             hint = WIRED_HINT
-        elif current:  # connected, yet nothing listed (Windows 11 hides scans from desktop apps without Location)
+        elif current and not nets:  # connected, yet nothing seen (Windows 11 hides scans without Location)
             hint = LOCATION_HINT
-        else:
+        else:  # nothing seen, or nothing a Pi can join (the log says why)
             hint = "type the network name"
         self.ssid_hint.configure(text=hint)
+
+    def _pi_problem(self, net) -> str:
+        """Why a Pi of the chosen model can't join scanned network net, '' when it can or nothing is known
+        (netsh and macOS scans carry no pi_ok)."""
+        if not net.get("pi_ok", True):
+            return net.get("why") or "not supported"
+        if net.get("band24") is False and self.v["pi_model"].get() in pimodel.WIFI_24_ONLY:
+            return "5 GHz only"
+        return ""
+
+    def _capitals_twin(self, v: dict):
+        """The scanned network whose name differs from the chosen one only in capitals, else None. A hidden
+        network is never in the scan, so nothing is compared for it."""
+        if not v["ssid"] or v["wifi_hidden"] or v["ssid"] in self.networks:
+            return None
+        return next((n for s, n in self.networks.items() if s.lower() == v["ssid"].lower()), None)
 
     def _ssid_picked(self, _event=None, keep_typed: bool = False):
         ssid = self.v["ssid"].get()
@@ -1366,6 +1392,16 @@ class App:
         # required. Not seen either way (out of range, no scan): FLASH asks whether it is open (on_flash).
         if v["ssid"] and not v["wifi_password"] and v["ssid"] in self.secured_networks:
             problems["wifi_password"] = "Enter the Wi-Fi password."
+        # A remembered or typed name the list leaves out, or the same name in other capitals: the scan says a Pi
+        # can't join it. (Other capitals of a network it can join: FLASH asks, the card may be for elsewhere.)
+        seen = self.networks.get(v["ssid"]) if v["ssid"] else None
+        twin = self._capitals_twin(v)
+        if seen is None and twin is not None and self._pi_problem(twin):
+            seen = twin
+        problem = self._pi_problem(seen) if seen is not None else ""
+        if problem:
+            who = pimodel.get(v["pi_model"]).label if problem == "5 GHz only" else "Raspberry Pi"
+            problems["ssid"] = f"A {who} can't join {seen['ssid']} ({problem}). Pick a network from the list."
         cfg = card_cfg(v)
         if not cfg["enrollment_key"]:  # the device token comes at flash time with the sign-in (FLASH asks first)
             cfg["token"] = PLACEHOLDER_TOKEN  # the other rules still apply
@@ -1425,6 +1461,18 @@ class App:
         if not v["enrollment_key"] and not self.connected():
             # First use on this computer: sign in below, then the flash continues by itself.
             self.sign_in(then=self.on_flash)
+            return
+        twin = self._capitals_twin(v)
+        if twin is not None and not messagebox.askyesno(
+                APP_TITLE, f"This computer sees {twin['ssid']}, not {v['ssid']}. Wi-Fi names are case-sensitive."
+                f"\n\nMake the card for {v['ssid']}?", icon="warning", default=messagebox.NO):
+            self._show_error("ssid", "Pick the network from the list.")
+            return
+        seen, maybe = self.networks.get(v["ssid"]), pimodel.WIFI_24_MAYBE.get(v["pi_model"])
+        if maybe and seen is not None and seen.get("band24") is False and not messagebox.askyesno(
+                APP_TITLE, f"{v['ssid']} is 5 GHz only, and a {maybe} only has 2.4 GHz Wi-Fi."
+                "\n\nMake the card anyway?", icon="warning", default=messagebox.NO):
+            self._show_error("ssid", "Pick a network with 2.4 GHz from the list.")
             return
         if v["ssid"] and not v["wifi_password"] and v["ssid"] not in self.open_networks:
             if not messagebox.askyesno(APP_TITLE, f"There is no Wi-Fi password.\n\nIs {v['ssid']} an open network?",

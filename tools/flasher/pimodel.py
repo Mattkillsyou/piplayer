@@ -32,6 +32,10 @@ MODELS = (
 )
 DEFAULT = "pi5"
 BY_KEY = {m.key: m for m in MODELS}
+# Built-in Wi-Fi without 5 GHz. The Zero 2 W always; in the "pi3" and "zero" entries only the 3 Model B and the
+# Zero W (the 3 B+/A+ are dual-band, a plain Zero uses a USB adapter), so FLASH asks there instead of refusing.
+WIFI_24_ONLY = frozenset({"zero2"})
+WIFI_24_MAYBE = {"pi3": "Raspberry Pi 3 Model B", "zero": "Raspberry Pi Zero W"}
 LABELS = [m.label for m in MODELS]
 
 
