@@ -60,6 +60,8 @@ function table() {
     ["GET", "/devices", null, null, ALL(200)],
     ["GET", `/devices/${dev.id}/schedule`, null, null, { viewer: 404, editor: 200, admin: 200 }], // the editor's projector: a 404 for anyone else below admin
     ["GET", "/flasher", null, null, ALL(200)],
+    ["GET", "/looper", null, null, ALL(200)],
+    ["POST", "/play/register", { name: " " }, "json", E(400)], // an empty name: no computer is made, no session ended
     ["GET", `/devices/${NOPE}/screenshot`, null, null, ALL(404)],
     ["GET", "/groups", null, null, ALL(200)],
     ["GET", "/audit", null, null, ALL(200)],
@@ -200,12 +202,13 @@ describe("authorization matrix", () => {
 
   // /, /login, /logout, /signup, /forgot and /reset are covered by the root check above, the csrf block below, signup.test.js and forgot.test.js;
   // /download (a redirect either way) by flasher_page.test.js; /api/* is bearer-authenticated (api.test.js and friends), not a web route;
-  // /u/:token is an upload link's page, open to whoever holds the address by design (links.test.js).
+  // /u/:token is an upload link's page, open to whoever holds the address by design (links.test.js);
+  // /play and /play-sw.js are what a computer opens before anyone has signed in on it (looper_pages.test.js).
   it("table() has a row for every web route the modules register", () => {
     const router = new Router();
     for (const m of modules) if (m.register) m.register(router);
     const registered = router.routes.map((rt) => `${rt.method} ${rt.pattern}`)
-      .filter((k) => !isApiPath(k.split(" ")[1]) && !["GET /", "GET /login", "POST /login", "POST /logout", "GET /signup", "POST /signup", "GET /forgot", "POST /forgot", "GET /reset", "POST /reset", "GET /download", "GET /u/:token"].includes(k));
+      .filter((k) => !isApiPath(k.split(" ")[1]) && !["GET /", "GET /login", "POST /login", "POST /logout", "GET /signup", "POST /signup", "GET /forgot", "POST /forgot", "GET /reset", "POST /reset", "GET /download", "GET /u/:token", "GET /play", "GET /play-sw.js"].includes(k));
     expect(registered.length).toBeGreaterThan(50);
     const covered = new Set();
     for (const [method, path] of table()) {

@@ -9,6 +9,14 @@ export const FLASHER_VERSION = "0.7.10";
 export const FLASHER_NAME = "Capybara";
 export const RELEASE = `https://github.com/Mattkillsyou/piplayer/releases/download/v${FLASHER_VERSION}`;
 
+// The two first-open steps every download that is not signed by a store needs, whatever the app:
+// /looper (pages/looper.js) shows the same two for the Video Looper.
+export const WINDOWS_FIRST_OPEN_STEP = '<li>If Windows says "Windows protected your PC", click <em>More info</em>, then <em>Run anyway</em>.</li>';
+export const MAC_FIRST_OPEN_STEP = `<li>In Applications, <em>right-click</em> the app, choose <em>Open</em>, then click <em>Open</em> again.
+          On macOS 15 (Sequoia) and newer: double-click the app, click <em>Done</em>, open
+          <em>System Settings</em>, <em>Privacy &amp; Security</em>, scroll down, click <em>Open Anyway</em>, type
+          your Mac password, click <em>Open</em>.</li>`;
+
 function flasherPage(ctx) {
   auth.requireUser(ctx);
   const content = `<div class="page-head">
@@ -33,7 +41,7 @@ function flasherPage(ctx) {
       <h3>Windows</h3>
       <ol>
         <li>Open <code>Projection5000-SD-Flasher-Setup.exe</code> and click <em>Install</em>.</li>
-        <li>If Windows says "Windows protected your PC", click <em>More info</em>, then <em>Run anyway</em>.</li>
+        ${WINDOWS_FIRST_OPEN_STEP}
         <li>Click <em>Yes</em> on the Windows question.</li>
         <li>Open <em>Matt Brown Projection 5000</em> from the Start menu.</li>
       </ol>
@@ -42,10 +50,7 @@ function flasherPage(ctx) {
       <h3>Mac</h3>
       <ol>
         <li>Open the <code>.dmg</code> and drag <em>Projection5000 SD Flasher</em> into <em>Applications</em>.</li>
-        <li>In Applications, <em>right-click</em> the app, choose <em>Open</em>, then click <em>Open</em> again.
-          On macOS 15 (Sequoia) and newer: double-click the app, click <em>Done</em>, open
-          <em>System Settings</em>, <em>Privacy &amp; Security</em>, scroll down, click <em>Open Anyway</em>, type
-          your Mac password, click <em>Open</em>.</li>
+        ${MAC_FIRST_OPEN_STEP}
         <li>Type your Mac password when it asks, and click <em>Allow</em> for "access files on a removable volume".</li>
       </ol>
       <p class="help">If macOS says the app "is damaged and can't be opened", paste this line into Terminal

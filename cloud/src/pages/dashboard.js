@@ -42,11 +42,11 @@ function deviceCard(ctx, d, tz, canEdit) {
           <input type="hidden" name="command" value="force-sync">
           <button type="submit" class="small">Resync</button>
         </form>
-        <form method="post" action="/devices/${d.id}/command" class="inline" data-confirm="Reboot ${esc(d.name)}?">
+        ${d.kind === "computer" ? "" : `<form method="post" action="/devices/${d.id}/command" class="inline" data-confirm="Reboot ${esc(d.name)}?">
           ${csrfInput(ctx)}
           <input type="hidden" name="command" value="reboot">
           <button type="submit" class="small danger">Reboot</button>
-        </form>
+        </form>`}
       </div>` : ""}
     </div>
   </div>`;

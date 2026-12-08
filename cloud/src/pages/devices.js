@@ -29,6 +29,9 @@ export const FLEET_COMMANDS = ["update-player", "update-os", "update-all"];
 const DEVICE_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // Register / rename share the cap /api/enroll enforces (api.js imports it).
 export const MAX_DEVICE_NAME = 120;
+// What a computer (devices.kind, migration 0021) is refused: 400 on this page for everything its
+// card leaves out, 403 for a camera snapshot on the device API (api.js).
+export const NOT_FOR_COMPUTER = "Not available for a computer";
 // A player that has not synced for this long is shown as offline (it polls every 30 s and
 // backs off to at most 300 s when the CMS is unreachable, in which case it cannot reach us anyway).
 export const OFFLINE_AFTER_SECONDS = 180;
@@ -153,17 +156,27 @@ export function contentClause(user) {
   return { sql: `${accounts.contentOwnerSql("d")} = ?`, params: [user.id] };
 }
 
-// The devices row (the `cols` asked for, plus owner_id and content_owner) when the signed-in user
-// may see it, else the same 404 as an unknown id, so another account's projector does not even
-// show as existing.
+// The devices row (the `cols` asked for, plus owner_id, kind and content_owner) when the signed-in
+// user may see it, else the same 404 as an unknown id, so another account's projector does not
+// even show as existing.
 export async function requireDevice(ctx, deviceId, cols = "d.id") {
   const own = ownedClause(ctx.user);
   const row = await db.first(ctx.env,
-    `SELECT ${cols}, d.owner_id, ${accounts.contentOwnerSql("d")} AS content_owner FROM devices d WHERE d.id = ? AND ${own.sql}`,
+    `SELECT ${cols}, d.owner_id, d.kind, ${accounts.contentOwnerSql("d")} AS content_owner FROM devices d WHERE d.id = ? AND ${own.sql}`,
     deviceId, ...own.params);
   if (!row) fail(404, "Device not found");
   return row;
 }
+
+// What only a Pi can do (reboot, updates, projector, camera, tunnel, a new token for an install
+// command) is refused for a computer's row here as well as left off its card. A handler asks
+// this first of the row requireDevice gave it, before the content-owner rule and before any
+// validation that reads the row: decided by kind alone.
+function requirePi(row) {
+  if (row.kind === "computer") fail(400, NOT_FOR_COMPUTER);
+}
+// The two commands a computer runs (public/play.js): a re-sync, and a reload of the player page.
+const COMPUTER_COMMANDS = ["force-sync", "restart-mpv"];
 
 // What a projector plays and its device token are its content account's business only: an admin
 // who sees another account's projector gets this 403 (a non-admin never sees one: requireDevice
@@ -277,12 +290,13 @@ export function wyzeCameraName(device, settings) {
 // the camera_config_version it was built from. `settings` and the Wyze login are the projector's
 // content account's (its owner's; the site admin's for an ownerless one). wyze falls back to none
 // when that account has no Wyze login; camera_supported = 0 (a board that cannot run the bridge)
-// always yields none, so the Wyze login never reaches it. The RTSP URL is stored encrypted like
-// the Wyze values (it carries the camera's password); a plaintext row from before that is served
-// as is until re-saved.
+// always yields none, so the Wyze login never reaches it. So does a computer (kind, migration
+// 0021), whatever its row holds: camera_supported is a device's own report and a sync could set
+// it. The RTSP URL is stored encrypted like the Wyze values (it carries the camera's password); a
+// plaintext row from before that is served as is until re-saved.
 export async function cameraConfig(env, device, settings) {
   const version = settings.camera_config_version || 0;
-  if (device.camera_supported === 0) return { source: "none", version };
+  if (device.kind === "computer" || device.camera_supported === 0) return { source: "none", version };
   const owner = await accounts.contentOwnerOf(env, device);
   let source = device.camera_source || (await secrets.wyzeConfigured(env, owner) ? "wyze" : "none");
   if (source === "rtsp") {
@@ -512,8 +526,13 @@ function assignForms(ctx, d, playlists, groups, dis) {
 // `isAdmin` adds the owner name and the Owner select (admins see every projector). The Token /
 // install block is shown for the viewer's own account's projectors only, to editors and admins
 // (a device token reads that account's Wyze login through /api/camera-config); `openToken` opens
-// it, right after New token. `settings` and `wyzeOn` are the projector's account's.
+// it, right after New token. `settings` and `wyzeOn` are the projector's account's. A computer's
+// card (kind, migration 0021) leaves out what only a Pi has: the camera and projector blocks,
+// Reboot, the three updates and Token / install (its token is made by POST /play/register and
+// lives in that browser alone); the handlers refuse the same (requirePi).
 function deviceRow(ctx, d, playlists, groups, users, canEdit, isAdmin, openToken, tz, install, settings, wyzeOn, tunnelOn) {
+  const computer = d.kind === "computer";
+  const what = computer ? "computer" : "Pi";
   const dis = canEdit ? "" : " disabled";
   const live = liveUrl(d.camera_live_url);
   const ownContent = d.content_owner === ctx.user.id;
@@ -567,7 +586,7 @@ function deviceRow(ctx, d, playlists, groups, users, canEdit, isAdmin, openToken
       ${d.last_error ? `<div class="alert error" title="Reported by the player on its last sync">Sync problem: ${esc(d.last_error)}</div>` : ""}
       ${updateStatus(d, tz)}
 
-      ${d.camera_supported === 0 ? `<details class="camera-block">
+      ${computer ? "" : d.camera_supported === 0 ? `<details class="camera-block">
         <summary>Camera · not supported</summary>
         <div class="token-block">
           <p class="help small">Camera is not supported on this Pi model.</p>
@@ -615,7 +634,7 @@ function deviceRow(ctx, d, playlists, groups, users, canEdit, isAdmin, openToken
       </details>`}
 
       ${waitingLine(ctx, d, tz, canEdit)}
-      ${projectorBlock(ctx, d, canEdit, dis)}
+      ${computer ? "" : projectorBlock(ctx, d, canEdit, dis)}
 
       ${d.recent_commands.length ? `<details>
         <summary>Recent commands (${d.recent_commands.length})</summary>
@@ -628,16 +647,16 @@ function deviceRow(ctx, d, playlists, groups, users, canEdit, isAdmin, openToken
     <div class="device-actions">
       <span class="label">Actions</span>
       ${canEdit ? `<div class="action-buttons">
-        ${commandForm(ctx, d, "force-sync", "Resync", "small primary", "Tell the Pi to re-sync from the CMS now")}
-        ${commandForm(ctx, d, "restart-mpv", "Restart playback", "small", "Restart the video player on the Pi", ` data-confirm="Restart playback on ${esc(d.name)}? The screen goes blank for a few seconds."`)}
-        ${commandForm(ctx, d, "reboot", "Reboot Pi", "small danger", "", ` data-confirm="Reboot ${esc(d.name)}?"`)}
+        ${commandForm(ctx, d, "force-sync", "Resync", "small primary", `Tell the ${what} to re-sync from the CMS now`)}
+        ${commandForm(ctx, d, "restart-mpv", "Restart playback", "small", `Restart the video player on the ${what}`, ` data-confirm="Restart playback on ${esc(d.name)}? The screen goes blank for a few seconds."`)}
+        ${computer ? "" : commandForm(ctx, d, "reboot", "Reboot Pi", "small danger", "", ` data-confirm="Reboot ${esc(d.name)}?"`)}
       </div>
-      <div class="action-buttons">
+      ${computer ? "" : `<div class="action-buttons">
         ${commandForm(ctx, d, "update-player", "Update player", "small", "Reinstall the player software at the release set in Settings", ` data-confirm="Update the player software on ${esc(d.name)}? Playback restarts."`)}
         ${commandForm(ctx, d, "update-os", "Update OS", "small", "Update the Pi's operating system packages; it may reboot", ` data-confirm="Update OS packages on ${esc(d.name)}? The Pi may reboot."`)}
         ${commandForm(ctx, d, "update-all", "Update all", "small", "Player software, then OS packages", ` data-confirm="Update player and OS on ${esc(d.name)}? The Pi may reboot."`)}
-      </div>
-      ${ownContent ? `<details${openToken ? " open" : ""}>
+      </div>`}
+      ${ownContent && !computer ? `<details${openToken ? " open" : ""}>
         <summary>Token / install</summary>
         <div class="token-block">
           <code class="token">${esc(d.token)}</code>
@@ -661,7 +680,7 @@ sudo -E bash deploy/install-player.sh</pre>
           <input type="hidden" name="paused" value="${d.alerts_paused ? 0 : 1}">
           <button type="submit" class="small">${d.alerts_paused ? "Resume alerts" : "Pause alerts"}</button>
         </form>
-        <form method="post" action="/devices/${d.id}/delete" class="inline" data-confirm="Delete device ${esc(d.name)}? Its schedule rules, command history and alerts go with it; the Pi keeps playing what it has until it is re-flashed.">
+        <form method="post" action="/devices/${d.id}/delete" class="inline" data-confirm="Delete device ${esc(d.name)}? Its schedule rules, command history and alerts go with it; ${computer ? "the computer stops playing and goes back to its sign-in screen" : "the Pi keeps playing what it has until it is re-flashed"}.">
           ${csrfInput(ctx)}
           <button type="submit" class="danger small">Delete device</button>
         </form>
@@ -682,12 +701,12 @@ export const noProjectors = (canEdit) => emptyState("NO PROJECTORS", canEdit
 // username, the playlist / group names only when they are the projector's own account's
 // (another account's reads as none), and current_name, the Library name of the file the player
 // reports (media.filename is unique: one indexed read per projector; a file in Recently deleted
-// keeps its name there, looked up only when the Library has none), with its Library id, and
-// alerts_paused, which isFault reads.
+// keeps its name there, looked up only when the Library has none), with its Library id,
+// alerts_paused, which isFault reads, and kind, which decides what a card offers.
 export function visibleDevices(env, user, cols, own = ownedClause(user)) {
   const co = accounts.contentOwnerSql("d");
   return db.all(env,
-    `SELECT ${cols}, d.owner_id, ${co} AS content_owner, d.alerts_paused,
+    `SELECT ${cols}, d.owner_id, ${co} AS content_owner, d.alerts_paused, d.kind,
             p.id AS playlist_id, p.name AS playlist_name, g.id AS group_id, g.name AS group_name,
             u.username AS owner_name, cu.username AS content_owner_name, cm.id AS current_media_id,
             COALESCE(cm.original_name, (SELECT t.original_name FROM media_trash t
@@ -778,7 +797,7 @@ async function devicesPage(ctx) {
     </label>
     <button type="submit" class="primary">Add device</button>
   </form>
-  ${devices.length ? `<form method="post" action="/devices/update-all" class="head-actions" data-confirm="${isAdmin
+  ${devices.some((d) => d.kind === "pi") ? `<form method="post" action="/devices/update-all" class="head-actions" data-confirm="${isAdmin
     ? "Update the player software on every device (each to the release its own account set on Settings)? Playback restarts on each Pi."
     : `Update the player software (release ${esc(settings.player_release)}) on every device? Playback restarts on each Pi.`}">
     ${csrfInput(ctx)}
@@ -875,6 +894,7 @@ async function devicesRegenToken(ctx) {
   auth.requireRole(ctx, "editor");
   const deviceId = idParam(ctx.params.device_id, "device_id");
   const row = await requireDevice(ctx, deviceId, "d.id, d.device_id, d.name, d.tunnel_id");
+  requirePi(row);
   requireContentOwner(ctx, row);
   await db.run(ctx.env, "UPDATE devices SET token = ? WHERE id = ?", randomToken(32), deviceId);
   await audit.log(ctx, "device_regen_token", "device", deviceId, null, undefined, row.owner_id);
@@ -913,6 +933,7 @@ async function devicesSendCommand(ctx) {
   const command = str(await ctx.form(), "command");
   if (!isCommand(command)) fail(400, "unknown command");
   const row = await requireDevice(ctx, deviceId, "d.name, d.last_seen_at");
+  if (!COMPUTER_COMMANDS.includes(command)) requirePi(row);
   const { changes, last_row_id: id } = await db.run(ctx.env,
     `INSERT INTO device_commands (device_id, command, issued_by)
      SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM device_commands WHERE device_id = ? AND command = ? AND completed_at IS NULL)`,
@@ -921,7 +942,7 @@ async function devicesSendCommand(ctx) {
   // "it is happening", and the owner waits for an update that cannot arrive.
   const seen = ageSeconds(row.last_seen_at);
   const late = seen === null || seen > OFFLINE_AFTER_SECONDS;
-  const tail = !late ? "; the Pi picks it up on its next check-in."
+  const tail = !late ? `; the ${row.kind === "computer" ? "computer" : "Pi"} picks it up on its next check-in.`
     : seen === null ? ", but it has never checked in: nothing happens until it is on and connected."
       : `, but it last checked in ${ageText(seen)}: nothing happens until it is back on and connected.`;
   if (!changes) return auth.flashRedirect(ctx, cardUrl(deviceId), `${commandText(command)} is already waiting for ${row.name}${tail}`, "warn");
@@ -958,8 +979,10 @@ async function devicesPauseAlerts(ctx) {
   return auth.flashRedirect(ctx, cardUrl(deviceId), `${paused ? "Alerts paused" : "Alerts resumed"} for ${row.name}.`);
 }
 
-// Fleet action: queue one update command for every device the user may see that is not already
+// Fleet action: queue one update command for every Pi the user may see that is not already
 // waiting for the same one (a second click while the first is still queued must not double-update).
+// Computers are skipped, in the count of those not checking in too: there is no player to
+// reinstall on one (its page comes from the site).
 async function devicesUpdateAll(ctx) {
   const user = auth.requireRole(ctx, "editor");
   const command = str(await ctx.form(), "command") || "update-player";
@@ -968,14 +991,14 @@ async function devicesUpdateAll(ctx) {
   const { changes } = await db.run(ctx.env,
     `INSERT INTO device_commands (device_id, command, issued_by)
      SELECT d.id, ?, ? FROM devices d
-      WHERE ${own.sql} AND NOT EXISTS (SELECT 1 FROM device_commands c
+      WHERE ${own.sql} AND d.kind = 'pi' AND NOT EXISTS (SELECT 1 FROM device_commands c
                          WHERE c.device_id = d.id AND c.command = ? AND c.completed_at IS NULL)`,
     command, user.id, ...own.params, command);
   await audit.log(ctx, "device_update_all", "device", null, { command, queued: changes });
   if (!changes) return auth.flashRedirect(ctx, "/devices", "Nothing new to queue: every device already has this update waiting. It runs when each Pi next checks in.", "warn");
   const late = await db.first(ctx.env,
     `SELECT COUNT(*) AS n FROM devices d
-      WHERE ${own.sql} AND (d.last_seen_at IS NULL OR d.last_seen_at <= datetime('now', ?))`,
+      WHERE ${own.sql} AND d.kind = 'pi' AND (d.last_seen_at IS NULL OR d.last_seen_at <= datetime('now', ?))`,
     ...own.params, `-${OFFLINE_AFTER_SECONDS} seconds`);
   const stuck = late.n
     ? ` ${late.n} of them ${late.n === 1 ? "is" : "are"} not checking in and will not update until back on.`
@@ -1016,6 +1039,7 @@ async function devicesSetCameraUrl(ctx) {
   const deviceId = idParam(ctx.params.device_id, "device_id");
   const url = validateLiveUrl(str(await ctx.form(), "camera_live_url"));
   const row = await requireDevice(ctx, deviceId);
+  requirePi(row);
   await db.run(ctx.env, "UPDATE devices SET camera_live_url = ? WHERE id = ?", url, deviceId);
   await audit.log(ctx, "device_set_camera_url", "device", deviceId, { camera_live_url: url }, undefined, row.owner_id);
   return redirect(cardUrl(deviceId));
@@ -1033,6 +1057,7 @@ async function devicesSetCameraSource(ctx) {
   const source = str(form, "camera_source").trim() || null;
   if (source !== null && !CAMERA_SOURCES.includes(source)) fail(400, `camera_source must be one of ${CAMERA_SOURCES.join(", ")} or empty for the account default`);
   const row = await requireDevice(ctx, deviceId, "d.device_id, d.camera_source, d.camera_rtsp_url, d.camera_wyze_name");
+  requirePi(row);
   // The RTSP URL carries credentials: stored encrypted (secrets.js, keyed to the device_id) and
   // never rendered back; an empty field keeps the stored one while the source stays rtsp
   // (switching the source away clears it).
@@ -1096,6 +1121,7 @@ async function devicesCreateTunnel(ctx) {
   const deviceId = idParam(ctx.params.device_id, "device_id");
   if (!cloudflare.configured(ctx.env)) fail(400, `automatic tunnels are not configured (${cloudflare.missing(ctx.env).join(", ")} not set)`);
   const row = await requireDevice(ctx, deviceId, "d.id, d.device_id, d.tunnel_id");
+  requirePi(row);
   const done = row.tunnel_id ? await rotateTunnelBanner(ctx, row) : await cloudflare.tryProvisionDevice(ctx, row);
   if (done.error) return auth.flashRedirect(ctx, cardUrl(deviceId), row.tunnel_id ? done.error : `Tunnel creation failed: ${done.error}`, "error");
   return auth.flashRedirect(ctx, cardUrl(deviceId), `Tunnel ready: https://${done.hostname}/ (the Pi picks up the ${row.tunnel_id ? "new " : ""}tunnel key on its next check-in; open the live view logged in to Cloudflare Access).`);
@@ -1114,6 +1140,7 @@ async function devicesSetProjector(ctx) {
   const host = str(form, "broadlink_host").trim() || null;
   if (host !== null && !BROADLINK_HOST_RE.test(host)) fail(400, "Broadlink address must be a hostname or IP address");
   const row = await requireDevice(ctx, deviceId);
+  requirePi(row);
   await db.run(ctx.env, "UPDATE devices SET projector_control = ?, projector_power_mode = ?, broadlink_host = ? WHERE id = ?",
     control, mode, host, deviceId);
   await audit.log(ctx, "device_set_projector", "device", deviceId, { projector_control: control, projector_power_mode: mode, broadlink_host: host ?? undefined }, undefined, row.owner_id);

@@ -332,7 +332,8 @@ export function clearLoginFailures(env, ip, username) {
 
 // Device row for `Authorization: Bearer <token>` or 401 JSON (auth.authenticate_device), with
 // owner_id and content_owner: the account whose content and settings the projector follows (its
-// owner, or the site admin for an ownerless one; accounts.contentOwnerSql).
+// owner, or the site admin for an ownerless one; accounts.contentOwnerSql). kind ('pi' or
+// 'computer') is what the device API refuses a computer by (api.js).
 export async function deviceFromHeader(ctx) {
   const authorization = ctx.request.headers.get("authorization") || "";
   if (!authorization.toLowerCase().startsWith("bearer ")) fail(401, "Missing bearer token");
@@ -340,7 +341,7 @@ export async function deviceFromHeader(ctx) {
   const row = token && await db.first(ctx.env,
     `SELECT d.id, d.device_id, d.name, d.playlist_id, d.group_id,
             d.projector_control, d.projector_power_mode, d.projector_ir_codes, d.broadlink_host,
-            d.tunnel_id, d.tunnel_hostname, d.mpv_hwdec, d.mpv_profile, d.owner_id,
+            d.tunnel_id, d.tunnel_hostname, d.mpv_hwdec, d.mpv_profile, d.owner_id, d.kind,
             ${contentOwnerSql("d")} AS content_owner
        FROM devices d WHERE d.token = ?`, token);
   if (!row) fail(401, "Invalid device token");

@@ -445,7 +445,7 @@ describe("a link stops with its account", () => {
 });
 
 describe("the upload host (PIPLAYER_UPLOAD_HOST)", () => {
-  const HOST = "http://upload.projection5000.com"; // wrangler.toml PIPLAYER_UPLOAD_HOST
+  const HOST = "https://upload.projection5000.com"; // wrangler.toml PIPLAYER_UPLOAD_HOST
   const TOKEN = "upload-host-test-token-012345678"; // vitest.config.js PIPLAYER_UPLOAD_TOKEN
   const at = (path, init = {}) => SELF.fetch(HOST + path, { redirect: "manual", ...init });
 
@@ -464,7 +464,7 @@ describe("the upload host (PIPLAYER_UPLOAD_HOST)", () => {
       expect([path, res.status, res.headers.get("location")]).toEqual([path, 302, "/"]);
     }
     // the name with its trailing dot is the same host
-    const dotted = await SELF.fetch("http://upload.projection5000.com./login", { redirect: "manual" });
+    const dotted = await SELF.fetch("https://upload.projection5000.com./login", { redirect: "manual" });
     expect([dotted.status, dotted.headers.get("location")]).toEqual([302, "/"]);
     // the page's own routes answer on this host (a file the library holds: nothing is created)
     const known = await one("SELECT sha256, size_bytes, media_type FROM media WHERE owner_id = ? ORDER BY id LIMIT 1", r.ids.editor);
@@ -553,8 +553,8 @@ describe("sentMessage", () => {
 
 describe("schema", () => {
   it("migrations 0017 and 0018 made upload_links and devices.in_upload_links, and the version matches db.js", async () => {
-    expect(db.SCHEMA_VERSION).toBe(20);
-    expect(await one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "20" });
+    expect(db.SCHEMA_VERSION).toBe(21);
+    expect(await one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "21" });
     const dev = (await query("PRAGMA table_info(devices)")).find((c) => c.name === "in_upload_links");
     expect([dev.notnull, dev.dflt_value]).toEqual([1, "1"]);
     const cols = (await query("PRAGMA table_info(upload_links)")).map((c) => c.name);

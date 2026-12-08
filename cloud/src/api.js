@@ -12,7 +12,7 @@ import { cleanHostname, TOKEN_NAME_PREFIX } from "./device_codes.js";
 import * as manifest from "./manifest.js";
 import * as media from "./media.js";
 import * as secrets from "./secrets.js";
-import { finishHandover, installBaseUrl, MAX_DEVICE_NAME } from "./pages/devices.js";
+import { finishHandover, installBaseUrl, MAX_DEVICE_NAME, NOT_FOR_COMPUTER } from "./pages/devices.js";
 import { FLASHER_NAME, FLASHER_VERSION, RELEASE } from "./pages/flasher.js";
 import { envInt, fail, HttpError, json, jsonObject, nowUtc, randomToken, utf8Len } from "./util.js";
 import { cameraConfig } from "./pages/devices.js";
@@ -55,6 +55,7 @@ const intPath = (params, name) => intParam("path", name, params[name]);
 
 async function sync(ctx) {
   const device = await ownDevice(ctx);
+  const computer = device.kind === "computer";
   const q = ctx.url.searchParams;
 
   // Empty string = last sync fully succeeded; store NULL so the UI can test truthiness.
@@ -67,9 +68,10 @@ async function sync(ctx) {
   const projectorError = (q.get("projector_error") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
   // pi_model / camera_supported: kept like player_version when the player omits them (old
   // players) or sends "" / a value other than 0|1; a device can never clear them back to NULL
-  // (unknown).
+  // (unknown). A computer's camera_supported is not its own to report: the column keeps the 0
+  // it registered with.
   const piModel = (q.get("pi_model") || "").trim().slice(0, MAX_PI_MODEL_LEN) || null;
-  const cameraSupported = ["0", "1"].includes(q.get("camera_supported")) ? Number(q.get("camera_supported")) : null;
+  const cameraSupported = !computer && ["0", "1"].includes(q.get("camera_supported")) ? Number(q.get("camera_supported")) : null;
   // What the player reports about itself is capped like its error strings (it lands on every
   // Devices / Dashboard card).
   const currentFilename = (q.get("current_filename") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
@@ -143,8 +145,9 @@ async function sync(ctx) {
   const settings = await db.loadSettings(ctx.env, device.content_owner);
   const body = await manifest.manifest_for_device(ctx.env, device, ctx.url.origin, settings);
   // A board that cannot run the camera bridge (Zero / Pi 1, camera_supported=0) never runs
-  // cloudflared either: no point fetching a connector token for it on every sync.
-  body.tunnel = cameraSupported === 0 ? null : await tunnelBlock(ctx.env, device);
+  // cloudflared either: no point fetching a connector token for it on every sync. A computer
+  // gets none whatever it reports and whatever its row holds: decided by kind alone.
+  body.tunnel = computer || cameraSupported === 0 ? null : await tunnelBlock(ctx.env, device);
   return new Response(manifest.manifest_json(body), { headers: { "content-type": "application/json" } });
 }
 
@@ -234,10 +237,10 @@ async function storeLearnedCode(ctx, device, command, body) {
   await audit.log(ctx, "device_ir_code_learned", "device", device.id, { device_id: device.device_id, name }, null, device.owner_id);
 }
 
-// Multipart JPEG upload shared by /api/screenshots and /api/camera: `what` names the image in
-// the 400 wording, `maxBytes` caps the file, `store(deviceId, bytes)` writes it to R2.
-async function receiveJpeg(ctx, what, maxBytes, store) {
-  const device = await ownDevice(ctx);
+// Multipart JPEG upload shared by /api/screenshots and /api/camera, for the `device` the caller
+// has authenticated (ownDevice): `what` names the image in the 400 wording, `maxBytes` caps the
+// file, `store(deviceId, bytes)` writes it to R2. Returns the bytes.
+async function receiveJpeg(ctx, device, what, maxBytes, store) {
   const tooLarge = () => fail(413, `File exceeds ${maxBytes} bytes`);
   // Same wording as web._receive_upload. That one streams the body and rejects as it goes;
   // this port parses the whole body in memory (ctx.form), so the declared length is enforced
@@ -263,21 +266,25 @@ async function receiveJpeg(ctx, what, maxBytes, store) {
   if (bytes.length > maxBytes) tooLarge();
 
   await store(device.device_id, bytes);
-  return { device, bytes };
+  return bytes;
 }
 
 async function uploadScreenshot(ctx) {
+  const device = await ownDevice(ctx);
   const maxBytes = envInt(ctx.env, "PIPLAYER_MAX_SCREENSHOT_BYTES", 5 * 1024 * 1024);
-  const { device, bytes } = await receiveJpeg(ctx, "screenshot", maxBytes, (id, b) => media.putScreenshot(ctx.env, id, b));
+  const bytes = await receiveJpeg(ctx, device, "screenshot", maxBytes, (id, b) => media.putScreenshot(ctx.env, id, b));
   await db.run(ctx.env, "UPDATE devices SET last_screenshot_at = datetime('now') WHERE id = ?", device.id);
   return json({ ok: true, size_bytes: bytes.length });
 }
 
 // Camera snapshot (player/player/camera.py): same protocol as screenshots, stored at
-// camera/<device_id>.jpg, stamps last_camera_at and clears camera_error.
+// camera/<device_id>.jpg, stamps last_camera_at and clears camera_error. A computer has no room
+// camera: refused once its token is known, before a byte of the body is read.
 async function uploadCamera(ctx) {
+  const device = await ownDevice(ctx);
+  if (device.kind === "computer") fail(403, NOT_FOR_COMPUTER);
   const maxBytes = envInt(ctx.env, "PIPLAYER_MAX_CAMERA_BYTES", 2 * 1024 * 1024);
-  const { device, bytes } = await receiveJpeg(ctx, "camera snapshot", maxBytes, (id, b) => media.putCamera(ctx.env, id, b));
+  const bytes = await receiveJpeg(ctx, device, "camera snapshot", maxBytes, (id, b) => media.putCamera(ctx.env, id, b));
   await db.run(ctx.env, "UPDATE devices SET last_camera_at = datetime('now'), camera_error = NULL WHERE id = ?", device.id);
   return json({ ok: true, size_bytes: bytes.length });
 }
@@ -323,7 +330,16 @@ function deviceFields(body) {
 // editor's. A device id is one site-wide name (the sync URL, the tunnel hostname), so the 409
 // names nothing but the id that was sent. `actions` names the create / re-register audit rows.
 // Returns {id, token, created}.
-async function registerDevice(ctx, { deviceId, name, piModel = null, owner = null }, [createdAction, againAction]) {
+//
+// `kind` (migration 0021) is written here and nowhere else, and never comes from a request. A
+// 'computer' (POST /play/register, pages/play.js) is only ever created: with camera_supported 0
+// and no tunnel, and when the id exists, in any account, nothing is written and the answer is
+// null, so that a computer named like a Pi can never take the Pi's token. Every other caller
+// registers a Pi: a known id of the caller's own that was a computer becomes a Pi again here
+// (the SD flasher wrote a card for it), its camera flag unknown until the Pi reports one, and
+// the computer's token stops with everything else that held the old one.
+export async function registerDevice(ctx, { deviceId, name, piModel = null, owner = null, kind = "pi" }, [createdAction, againAction]) {
+  const computer = kind === "computer";
   const existing = () => db.first(ctx.env, "SELECT id, name, tunnel_id, owner_id FROM devices WHERE device_id = ?", deviceId);
   let row = await existing();
   if (!row) {
@@ -336,11 +352,11 @@ async function registerDevice(ctx, { deviceId, name, piModel = null, owner = nul
     const { group_id, playlist_id } = await enrollDefaults(ctx.env, owner ? owner.id : await accounts.siteAdminId(ctx.env));
     try {
       const id = (await db.run(ctx.env,
-        "INSERT INTO devices (device_id, name, token, group_id, playlist_id, owner_id, pi_model) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        deviceId, name, token, group_id, playlist_id, owner ? owner.id : null, piModel)).last_row_id;
+        "INSERT INTO devices (device_id, name, token, group_id, playlist_id, owner_id, pi_model, kind, camera_supported) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        deviceId, name, token, group_id, playlist_id, owner ? owner.id : null, piModel, kind, computer ? 0 : null)).last_row_id;
       await audit.log(ctx, createdAction, "device", id,
         { device_id: deviceId, name, owner: owner ? owner.username : undefined, group_id: group_id ?? undefined, playlist_id: playlist_id ?? undefined }, owner);
-      if (cloudflare.configured(ctx.env)) await cloudflare.tryProvisionDevice(ctx, { id, device_id: deviceId, owner_id: owner ? owner.id : null });
+      if (!computer && cloudflare.configured(ctx.env)) await cloudflare.tryProvisionDevice(ctx, { id, device_id: deviceId, owner_id: owner ? owner.id : null });
       return { id, token, created: true };
     } catch (e) {
       if (!db.isConstraintError(e)) throw e;
@@ -348,6 +364,7 @@ async function registerDevice(ctx, { deviceId, name, piModel = null, owner = nul
       if (!row) throw e;
     }
   }
+  if (computer) return null; // the id is taken: nothing of that row is touched
   if (notCallers(row, owner)) fail(409, OTHER_ACCOUNT);
   // An ownerless projector registered by an account becomes theirs; what it pointed at (the site
   // admin's) goes unless it is theirs too (accounts.reassignDevice).
@@ -357,7 +374,10 @@ async function registerDevice(ctx, { deviceId, name, piModel = null, owner = nul
     ownerId = owner.id;
   }
   const token = randomToken(32);
-  await db.run(ctx.env, "UPDATE devices SET token = ?, name = ?, pi_model = COALESCE(?, pi_model) WHERE id = ?",
+  await db.run(ctx.env,
+    `UPDATE devices SET token = ?, name = ?, pi_model = COALESCE(?, pi_model), kind = 'pi',
+        camera_supported = CASE WHEN kind = 'computer' THEN NULL ELSE camera_supported END
+      WHERE id = ?`,
     token, name, piModel, row.id);
   // The Wyze camera name can derive from the device name (wyze_camera_pattern), so a rename
   // must make the Pi refetch its camera config.
@@ -387,7 +407,7 @@ async function enroll(ctx) {
   return json({ device_id: fields.deviceId, token, cms_url: ctx.url.origin });
 }
 
-const VIEW_ONLY = "This account can only view; ask an admin to make it an editor";
+export const VIEW_ONLY = "This account can only view; ask an admin to make it an editor";
 
 // Sign-in for the SD flasher (v0.7.0+): the username and password typed into the app, no
 // browser. Same throttle, audit and no-enumeration rules as POST /login (pages/login.js); a
