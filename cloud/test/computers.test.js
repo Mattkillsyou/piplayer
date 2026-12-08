@@ -407,6 +407,7 @@ describe("the Devices page for a computer", () => {
     expect(await detail(await post(r.editor, `/devices/${pc.id}/camera-url`, { camera_live_url: "http://cam.example.com/" }), 400)).toBe("The camera live URL must be an https:// address");
     // and what it checks once it has the row comes after: a Pi's row is asked for the stream address here
     expect(await detail(await post(r.editor, `/devices/${pc.id}/camera-source`, { camera_source: "rtsp" }), 400)).toBe(REFUSED);
+    expect(await detail(await post(r.editor, `/devices/${pc.id}/camera-source`, { camera_source: "rtsp", camera_rtsp_url: "http://cam.example.com/" }), 400)).toBe(REFUSED); // and here told that it must start with rtsp://
 
     // the same requests on a Pi's row all go through: the 400s above are the computer's alone
     for (const [path, fields] of piOnly(pi.id)) expect((await post(r.editor, path, fields)).status, `pi ${path} ${JSON.stringify(fields)}`).toBe(303);
