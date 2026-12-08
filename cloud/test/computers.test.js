@@ -1,11 +1,13 @@
 // Computers as loopers (migration 0021, devices.kind). POST /play/register makes a row of kind
 // 'computer' and only ever makes one: a name or an id a Pi already has costs that Pi nothing. The
 // device API gives a computer no Wyze login, no tunnel token and no camera upload, whatever it
-// reports about itself. The Devices page refuses by POST what a computer cannot do and leaves it
-// off the card. The SD flasher registering a computer's id makes the row a Pi again.
+// reports about itself, and stores nothing of what only a Pi has to report. The Devices page
+// refuses by POST what a computer cannot do and leaves it off the card. The SD flasher
+// registering a computer's id makes the row a Pi again.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import * as alerts from "../src/alerts.js";
 import { DEVICE_ID_RE, MAX_NEW_DEVICES_PER_HOUR, registerDevice } from "../src/api.js";
 import * as auth from "../src/auth.js";
 import * as manifest from "../src/manifest.js";
@@ -292,6 +294,34 @@ describe("the device API for a computer", () => {
     // and the computer's manifest has a Pi's keys, no more and no fewer
     expect(Object.keys(m)).toEqual(Object.keys(piManifest));
     await post(r.editor, "/settings/wyze/clear");
+  });
+
+  it("what only a Pi has is not stored from a computer's sync and opens no alert; the same report from a Pi is stored", async () => {
+    // both in the admin's account, which has no alert channel: the alert check below sends nothing
+    const pc = await computer("Stage screen", await signedIn("admin", "test1234"));
+    const pi = await device("stage-pi", "Stage Pi", { owner_id: r.ids.admin });
+    const report = {
+      camera_error: "no camera found", projector_state: "on", projector_error: "RM4 not found", decode_mode: "software",
+      update_status: JSON.stringify({ ref: "v9.9.9", finished: "2026-12-08T10:00:00Z", ok: false, message: "pip failed" }),
+      sync_error: "reel.mov would not play", // a computer's own to report, as a Pi's is
+    };
+    const held = (d) => one(`SELECT camera_error, projector_power_state, projector_error, decode_mode,
+                                    last_update_at, last_update_ok, last_update_message, last_update_ref FROM devices WHERE id = ?`, d.id);
+    const open = async (d) => (await query("SELECT kind FROM alerts WHERE device_id = ? AND closed_at IS NULL ORDER BY kind", d.id)).map((a) => a.kind);
+    const before = await held(pc);
+    expect((await sync(pc, report)).status).toBe(200);
+    expect(await held(pc)).toEqual(before);
+    expect((await sync(pi, report)).status).toBe(200);
+    expect(await held(pi)).toEqual({
+      camera_error: "no camera found", projector_power_state: "on", projector_error: "RM4 not found", decode_mode: "software",
+      last_update_at: "2026-12-08 10:00:00", last_update_ok: 0, last_update_message: "pip failed", last_update_ref: "v9.9.9",
+    });
+    expect((await audits("device_update_reported")).map((a) => a.target_id)).toEqual([String(pi.id)]);
+    // the alert check: neither camera-error, projector-error nor update-failed for the computer
+    await alerts.evaluate(env);
+    expect(await open(pc)).toEqual(["sync-error"]);
+    expect(await open(pi)).toEqual(["camera-error", "projector-error", "sync-error", "update-failed"]);
+    await query("DELETE FROM alerts");
   });
 
   it("a camera snapshot is refused before a byte is read; a screenshot is taken as from a Pi", async () => {

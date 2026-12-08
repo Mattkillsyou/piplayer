@@ -55,17 +55,20 @@ const intPath = (params, name) => intParam("path", name, params[name]);
 
 async function sync(ctx) {
   const device = await ownDevice(ctx);
+  // A computer has no camera, projector, mpv or updater. What its token says of them
+  // (camera_error, projector_state, projector_error, decode_mode, update_status) is not read:
+  // nothing on a computer's card could clear the fault or the alert it would open.
   const computer = device.kind === "computer";
   const q = ctx.url.searchParams;
 
   // Empty string = last sync fully succeeded; store NULL so the UI can test truthiness.
   // camera_error works the same way for the player's last camera capture.
   const lastError = (q.get("sync_error") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
-  const cameraError = (q.get("camera_error") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
+  const cameraError = !computer && (q.get("camera_error") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
   // projector_state (on | off | unknown) is kept when the player does not send one (no
   // projector control); projector_error clears like camera_error.
-  const projectorState = manifest.PROJECTOR_STATES.includes(q.get("projector_state")) ? q.get("projector_state") : null;
-  const projectorError = (q.get("projector_error") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
+  const projectorState = !computer && manifest.PROJECTOR_STATES.includes(q.get("projector_state")) ? q.get("projector_state") : null;
+  const projectorError = !computer && (q.get("projector_error") || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
   // pi_model / camera_supported: kept like player_version when the player omits them (old
   // players) or sends "" / a value other than 0|1; a device can never clear them back to NULL
   // (unknown). A computer's camera_supported is not its own to report: the column keeps the 0
@@ -80,7 +83,7 @@ async function sync(ctx) {
   // What mpv is doing with the file on screen ("software" = no hardware decoder, which is why a
   // Pi 4 can play a 1080p H.264 clip in slow motion). Kept like player_version when the player
   // omits them: an older player, or one showing a status screen rather than a video.
-  const decodeMode = (q.get("decode_mode") || "").trim().slice(0, MAX_PI_MODEL_LEN) || null;
+  const decodeMode = !computer && (q.get("decode_mode") || "").trim().slice(0, MAX_PI_MODEL_LEN) || null;
   // play_rate: 1.0 = real speed, measured on the Pi from time-pos against the clock (mpv's own
   // frame rate counts decoded timestamps, so it reads fine while the picture crawls).
   const reported = Number(q.get("play_rate"));
@@ -139,7 +142,7 @@ async function sync(ctx) {
     dropsPerMin,
     device.id);
 
-  await storeUpdateStatus(ctx, device, q.get("update_status"));
+  if (!computer) await storeUpdateStatus(ctx, device, q.get("update_status"));
 
   // The projector's own account's settings (zone, intervals, update policy, Default playlist).
   const settings = await db.loadSettings(ctx.env, device.content_owner);
