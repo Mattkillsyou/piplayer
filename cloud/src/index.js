@@ -112,8 +112,21 @@ function errorResponse(ctx, status, detail, headers) {
   return res;
 }
 
+// The names plain http stays on: the dev server (127.0.0.1 or localhost) and the reserved test
+// names the test suite calls the worker by.
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])$|\.(test|localhost)$/;
+
 async function handle(request, env, exec) {
   const url = new URL(request.url);
+  // Plain http goes to https before anything is read or set: a browser on http does not keep the
+  // Secure session cookie, so signing in there looks like a wrong password, and Safari does not
+  // move a typed or pasted http:// address to https by itself. Pages only (GET and HEAD): the
+  // device API is answered as it was, because a Pi calls it at whatever address its card holds
+  // and a 301 would turn its POSTs into GETs.
+  if (url.protocol === "http:" && (request.method === "GET" || request.method === "HEAD")
+      && !isApiPath(url.pathname) && !LOCAL_HOST.test(url.hostname)) {
+    return new Response(null, { status: 301, headers: { location: `https://${url.host}${url.pathname}${url.search}` } });
+  }
   // The upload host (PIPLAYER_UPLOAD_HOST, e.g. upload.projection5000.com): an address anyone may
   // use, with nothing secret in it. Its "/" is the page of the upload link whose token is the
   // PIPLAYER_UPLOAD_TOKEN secret (revoking that link on Settings switches the address off); the
