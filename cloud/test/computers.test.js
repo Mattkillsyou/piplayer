@@ -405,6 +405,8 @@ describe("the Devices page for a computer", () => {
     // what each handler checks before it loads the row still comes first
     expect(await detail(await post(r.editor, `/devices/${pc.id}/command`, { command: "explode" }), 400)).toBe("unknown command");
     expect(await detail(await post(r.editor, `/devices/${pc.id}/camera-url`, { camera_live_url: "http://cam.example.com/" }), 400)).toBe("The camera live URL must be an https:// address");
+    // and what it checks once it has the row comes after: a Pi's row is asked for the stream address here
+    expect(await detail(await post(r.editor, `/devices/${pc.id}/camera-source`, { camera_source: "rtsp" }), 400)).toBe(REFUSED);
 
     // the same requests on a Pi's row all go through: the 400s above are the computer's alone
     for (const [path, fields] of piOnly(pi.id)) expect((await post(r.editor, path, fields)).status, `pi ${path} ${JSON.stringify(fields)}`).toBe(303);
