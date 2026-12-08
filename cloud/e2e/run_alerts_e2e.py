@@ -89,7 +89,7 @@ def run(base, persist):
     assert len(alerts(persist)) == 1, "dedupe: one open row per device and kind"
     assert audit_count(persist, "alert_opened") == 1
     page = admin.get("/alerts").text
-    assert "<strong>1 open</strong>" in page and 'Lobby <code class="muted small">pi-a</code>' in page and "offline (no sync)" in page, page[:500]
+    assert "<strong>1 open</strong>" in page and '<a href="/devices#device-1">Lobby</a> <code class="muted small">pi-a</code>' in page and "offline (no sync)" in page, page[:500]
     dash = admin.get("/dashboard").text
     assert '<a class="card" href="/alerts" id="alerts-card">' in dash and '<span class="badge badge-stale">1 open</span>' in dash
     # the webhook host does not resolve: audited once, notified_at stamped, no retry on the next run
@@ -106,7 +106,7 @@ def run(base, persist):
     assert audit_count(persist, "alert_closed") == 1
     assert audit_count(persist, "alert_notify_failed") == 2, "the recovery digest failed to send too (unreachable host)"
     page = admin.get("/alerts").text
-    assert "<strong>0 open</strong>" in page and "Recently recovered · 1" in page, page[:500]
+    assert "<strong>0 open</strong>" in page and "Recently closed · 1" in page, page[:500]
     assert "all clear · checked every 5 min" in admin.get("/dashboard").text
     print("3: sync recovered the alert; /alerts and the dashboard agree")
 
