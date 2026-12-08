@@ -1,0 +1,245 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>looptest</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+</style>
+<script>
+// The loop methods under test (main.js passes ?method, ?loops, ?fps, ?frames, ?trigger, ?lead).
+// The clip is fetched whole and played from a Blob URL, as the real player page will play it.
+// Every frame the video on top presents is logged from requestVideoFrameCallback, and for dual
+// when each swap reaches the display; when the last play-through ends the page works out the gap
+// at every loop point from that log and posts the result to main.js. Kept within Chrome 102.
+(function () {
+  'use strict';
+  var q = new URLSearchParams(location.search);
+  var method = q.get('method') || 'loop';
+  var trigger = q.get('trigger') || 'rvfc';
+  var lead = q.has('lead') ? parseFloat(q.get('lead')) : 40; // dual: ms of head start for the waiting video, measured unless given
+  var loops = parseInt(q.get('loops'), 10) || 3;
+  var fps = parseFloat(q.get('fps'));
+  var frames = parseInt(q.get('frames'), 10);
+  var f = 1 / fps;                   // seconds a frame is due on screen
+  var lastTime = (frames - 1) / fps; // media time of the last frame, counted from the first
+  var t0 = null;     // media time of the first frame: Chrome 116 does not start a clip with B-frames at 0
+  var passes = [[]]; // per play-through: [media time less t0, expected display time, presentation time] of every frame presented
+  var swaps = [];    // dual, per swap: when it was made, when it reached the display, how far in the incoming video was
+  var lag = 0;       // ms from an animation frame's timestamp to the display, by the latest frame presented
+  var starts = [];   // dual: ms each video took to get going
+  var active;        // the video on screen
+  var onFrame = null, onPass = null, onStart = null, finished = false;
+
+  function video(url) {
+    var v = document.createElement('video');
+    v.preload = 'auto';
+    v.src = url;
+    v.addEventListener('error', function () { finish('video error: ' + (v.error && v.error.message)); });
+    document.body.appendChild(v);
+    v.requestVideoFrameCallback(function frame(now, m) {
+      v.requestVideoFrameCallback(frame);
+      if (t0 === null) t0 = m.mediaTime;
+      var p = passes[passes.length - 1], t = m.mediaTime - t0, since = v.started;
+      lag = m.expectedDisplayTime - now;
+      if (since && t > 0) { // dual: the first frame of a video since it was started
+        v.started = 0;
+        onStart(v, m.expectedDisplayTime - t * 1000 - since);
+      }
+      if (v !== active) return; // the waiting video is under the other one, not on screen
+      if (p.length && t < p[p.length - 1][0]) { // the media time fell: a new play-through
+        p = [];
+        passes.push(p);
+        if (onPass) onPass();
+      }
+      p.push([t, m.expectedDisplayTime, m.presentationTime]);
+      if (onFrame) onFrame(t, now, m);
+    });
+    return v;
+  }
+
+  var methods = {
+    // One <video loop>. The last play-through has loop turned off, so it ends and the run closes.
+    loop: function (url) {
+      active = video(url);
+      active.loop = loops > 1;
+      onPass = function () { if (passes.length === loops) active.loop = false; };
+      active.addEventListener('ended', function () { finish(); });
+      active.play();
+    },
+
+    // Two stacked videos on the same Blob URL. The one underneath waits, paused on its first frame.
+    // At the loop point it comes to the top playing, and the other goes back to its first frame
+    // to wait its turn. `wait` (the hitch control) makes everything at a loop point that many ms
+    // late; `hold` (the lateswap control) only the swap, so the waiting video starts on time and
+    // plays on underneath: the last frame stays up, then the picture jumps, and no time is lost.
+    dual: function (url, wait, hold) {
+      var standby = video(url);
+      active = video(url);
+      active.style.zIndex = 1;
+      var ready = 0, claimed = 0, armed = 0, due = 0;
+
+      function start(v) {
+        if (!v.paused) return;
+        v.started = performance.now();
+        v.play();
+      }
+
+      // `ts` is the timestamp of the animation frame the swap is made in. Made outside one, it
+      // goes to the display with the next. What the incoming video has played by now was played
+      // silent and underneath: that much of the start of its sound is cut.
+      function swap(ts) {
+        start(standby);
+        var prev = active, s = { made: performance.now(), cutMs: ms(standby.currentTime * 1000) };
+        if (ts) s.shown = ts + lag; else requestAnimationFrame(function (t) { s.shown = t + lag; });
+        active = standby;
+        standby = prev;
+        swaps.push(s);
+        passes.push([]);
+        active.muted = false;
+        active.style.zIndex = 1;
+        prev.style.zIndex = 0;
+        prev.pause();         // so the old sound never runs under the new
+        prev.currentTime = 0;
+      }
+
+      // Called when the time of the visible video's last frame is up. Acts once per play-through,
+      // and not at all in the last one, which just ends.
+      function loopPoint(pass, ts) {
+        if (pass !== passes.length || pass === claimed || pass === loops) return;
+        claimed = pass;
+        if (wait || hold) setTimeout(swap, wait || hold); else swap(ts);
+      }
+
+      [active, standby].forEach(function (v) {
+        // The first play-through starts as every later one does, from a video that is ready and
+        // waiting, so the time it takes to get going is already known at the first loop point.
+        v.addEventListener('canplaythrough', function () { if (++ready === 2) start(active); }, { once: true });
+        // Always a trigger of last resort, and the only one with ?trigger=ended. A video swapped
+        // out as it ended can still deliver its `ended` afterwards: that one is not a loop point.
+        v.addEventListener('ended', function () {
+          if (v !== active) return;
+          if (passes.length === loops) finish(); else loopPoint(passes.length);
+        });
+        if (trigger === 'timeupdate') {
+          // timeupdate comes about four times a second, so the one inside the last 300 ms sets a
+          // timer for the end of the last frame (the video's end: the sound may run on past it).
+          v.addEventListener('timeupdate', function () {
+            var left = frames * f - v.currentTime, pass = passes.length;
+            if (v === active && left < 0.3) setTimeout(function () { loopPoint(pass); }, left * 1000);
+          });
+        }
+      });
+
+      // How long a video takes to get going: from play() to the moment its first frame's time
+      // starts on the display, worked back from the first frame it shows after that.
+      onStart = function (v, took) {
+        starts.push(ms(took));
+        // The middle one of the last five: a single slow start must not throw the next loop point.
+        if (!q.has('lead')) lead = starts.slice(-5).sort(function (x, y) { return x - y; })[(Math.min(5, starts.length) - 1) >> 1];
+        // The very first start is the slowest, with everything cold. So the waiting video
+        // rehearses one start out of sight, and the first loop point has a truer time to go by.
+        if (starts.length === 1) {
+          standby.muted = true;
+          start(standby);
+        } else if (starts.length === 2 && v === standby) {
+          v.pause();
+          v.currentTime = 0;
+        }
+      };
+
+      if (trigger === 'rvfc') {
+        // The frame log itself says when the last frame's time will be up, to the display
+        // refresh. A paused video takes tens of ms to get going, and swapped in as it starts it
+        // would spend them all on its first frame. So it starts `lead` ms early, silent and
+        // underneath, and comes to the top already moving, its first frame's time starting as
+        // the last frame's ends.
+        onFrame = function (t, now, m) {
+          var pass = passes.length, left = (lastTime + f - t) * 1000; // ms from this frame's coming up to that moment
+          if (pass === loops || left > 500) return;
+          due = now + left; // every frame up to the last one makes it more exact
+          if (armed === pass) return;
+          armed = pass;
+          setTimeout(function () {
+            if (pass !== passes.length) return;
+            standby.muted = true;
+            start(standby);
+          }, m.expectedDisplayTime + left - lead - performance.now() + (wait || 0));
+          // The swap goes into the animation frame that reaches the display at that moment: the
+          // one a frame's time after the animation frame that brought the last frame's callback.
+          // They come a display refresh apart; the 4 ms is for a timestamp that is a little early.
+          requestAnimationFrame(function tick(ts) {
+            if (pass !== passes.length) return;
+            if (ts > due - 4) loopPoint(pass, ts); else requestAnimationFrame(tick);
+          });
+        };
+      }
+    },
+
+    hitch: function (url) { methods.dual(url, 150); },
+    lateswap: function (url) { methods.dual(url, 0, 150); }
+  };
+
+  // The second instrument: the same loop point measurements as the screen recording, from the
+  // frame log. A step from one presented frame to the next should take as long on the display as
+  // it does in media time; `excess` is how much longer it took (time lost), or shorter (time
+  // jumped). `last` is how much longer than its own time the last frame before the loop point
+  // stayed up: until the swap reached the display, or with one video until the next frame did.
+  function ms(x) { return Math.round(x * 10) / 10; }
+
+  function finish(error) {
+    if (finished) return;
+    finished = true;
+    var points = [], base = { frames: 0, late: 0, worstMs: 0 }, k, i, p, a, b, e, at, s;
+    function row(origin) { return function (x) { return [Math.round(x[0] * fps), ms(x[1] - origin)]; }; }
+    try {
+      for (k = 1; k < passes.length; k++) {
+        a = passes[k - 1][passes[k - 1].length - 1];
+        b = passes[k][0];
+        s = swaps[k - 1];
+        points.push({
+          last: Math.round(a[0] * fps), first: Math.round(b[0] * fps),
+          gapMs: ms(b[1] - a[1]),
+          excessMs: ms(b[1] - a[1] - (lastTime + f - a[0] + b[0]) * 1000),
+          lastMs: ms((s && s.shown || b[1]) - a[1] - f * 1000),
+          nearMs: 0, // the worst single step in the half second either side
+          swap: s && { madeMs: ms(s.made - a[1]), shownMs: ms(s.shown - a[1]), cutMs: s.cutMs },
+          frames: passes[k - 1].slice(-4).concat(passes[k].slice(0, 4)).map(row(a[1]))
+        });
+      }
+      for (k = 0; k < passes.length; k++) {
+        p = passes[k];
+        for (i = 1; i < p.length; i++) {
+          e = p[i][1] - p[i - 1][1] - (p[i][0] - p[i - 1][0]) * 1000;
+          // The first half second of the first play-through is the clip getting going: neither.
+          at = p[i][0] < 0.5 ? points[k - 1] : k < passes.length - 1 && p[i][0] > lastTime - 0.5 ? points[k] : base;
+          if (at === base) {
+            base.frames++;
+            if (e > 33) base.late++;
+            base.worstMs = ms(Math.max(base.worstMs, e));
+          } else if (at) at.nearMs = ms(Math.max(at.nearMs, e));
+        }
+      }
+    } catch (x) { error = error || String(x); }
+    function worst(key) { return points.reduce(function (w, pt) { return Math.max(w, pt[key]); }, 0); }
+    function range(key) { // smallest..largest: a negative excess is time jumped, and must show
+      var all = points.map(function (pt) { return pt[key]; });
+      return all.length ? Math.min.apply(null, all) + '..' + Math.max.apply(null, all) : 'none';
+    }
+    fetch('/result', { method: 'POST', body: JSON.stringify({
+      method: method, trigger: method === 'loop' ? undefined : trigger, lead: q.get('lead') || undefined,
+      startMs: method === 'loop' ? undefined : starts,
+      loops: loops, fps: fps, frames: frames, firstMediaTime: t0, duration: active && active.duration,
+      passes: passes.length, points: points, baseline: base, error: error,
+      summary: 'page: ' + method + ', ' + points.length + ' loop points, excess ' + range('excessMs') + ' ms, last frame ' + range('lastMs')
+        + ' ms over, worst step nearby ' + worst('nearMs') + ' ms; elsewhere worst step ' + base.worstMs + ' ms, ' + base.late + ' of '
+        + base.frames + ' over 33 ms'
+    }) });
+  }
+
+  window.addEventListener('error', function (e) { finish(e.message); });
+  window.addEventListener('unhandledrejection', function (e) { finish(String(e.reason)); });
+  fetch('/clip').then(function (r) { return r.blob(); }).then(function (blob) {
+    methods[method](URL.createObjectURL(blob));
+  });
+})();
+</script>
