@@ -63,7 +63,10 @@ requests to the worker with the host `projectors.photogen5000.com` (that is wran
 emulation, not something the code does). `npm run dev` overrides it with `--local-upstream`,
 so manifest media URLs and the install command show `http://127.0.0.1:8787`; a bare
 `npx wrangler dev` (as the e2e runner uses) shows the route host. In production it is the
-real request origin.
+real request origin. Over plain http a page request on that route host would be sent to https
+like the live site's (MODULES.md "Request flow"), so a plain-http `wrangler dev` is started with
+`--var PIPLAYER_INSECURE_COOKIES:1`, which switches that redirect off: `npm run dev` and the e2e
+runners pass it, and without it every page answers 301.
 
 ## Migrations
 

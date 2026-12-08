@@ -122,9 +122,12 @@ async function handle(request, env, exec) {
   // Secure session cookie, so signing in there looks like a wrong password, and Safari does not
   // move a typed or pasted http:// address to https by itself. Pages only (GET and HEAD): the
   // device API is answered as it was, because a Pi calls it at whatever address its card holds
-  // and a 301 would turn its POSTs into GETs.
+  // and a 301 would turn its POSTs into GETs. A server started for plain http
+  // (PIPLAYER_INSECURE_COOKIES=1: the dev and e2e command lines, never production) stays on it
+  // as well: its cookie is not Secure, and its hostname proves nothing, because wrangler dev
+  // shows the worker the route's host (wrangler.toml routes[0]) unless it is given --local-upstream.
   if (url.protocol === "http:" && (request.method === "GET" || request.method === "HEAD")
-      && !isApiPath(url.pathname) && !LOCAL_HOST.test(url.hostname)) {
+      && !isApiPath(url.pathname) && !LOCAL_HOST.test(url.hostname) && env.PIPLAYER_INSECURE_COOKIES !== "1") {
     return new Response(null, { status: 301, headers: { location: `https://${url.host}${url.pathname}${url.search}` } });
   }
   // The upload host (PIPLAYER_UPLOAD_HOST, e.g. upload.projection5000.com): an address anyone may

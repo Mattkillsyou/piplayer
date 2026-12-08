@@ -3,9 +3,11 @@
 // Secure session cookie, so without this a sign-in over a typed or pasted http:// address looks
 // like a wrong password (Safari does not upgrade such an address by itself). Left as they are:
 // the device API (a Pi calls it at whatever address it was given, and a 301 would turn its POSTs
-// into GETs), every other method, and the local names the tests and the dev server use.
+// into GETs), every other method, the local names the tests and the dev server use, and a server
+// started for plain http.
 import { beforeAll, describe, expect, it } from "vitest";
 import { SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { setupAdmin } from "./helpers.js";
 
 const ask = (url, init = {}) => SELF.fetch(url, { redirect: "manual", ...init });
@@ -14,9 +16,25 @@ const moved = async (url, init) => {
   return [res.status, res.headers.get("location")];
 };
 
+// A dev server started for plain http: the worker reads the same env object the tests import
+// (test/tunnel.test.js sets its secrets the same way).
+async function plainHttpServer(fn) {
+  env.PIPLAYER_INSECURE_COOKIES = "1";
+  try {
+    return await fn();
+  } finally {
+    delete env.PIPLAYER_INSECURE_COOKIES;
+  }
+}
+
+// wrangler.toml routes[0]: the host wrangler dev shows the worker unless it is given --local-upstream.
+const ROUTE = "http://projectors.photogen5000.com";
+
 beforeAll(async () => {
   // Before any account exists, when every page still answers 303 to /setup: the 301 comes first.
   expect(await moved("http://projection5000.com/looper")).toEqual([301, "https://projection5000.com/looper"]);
+  // The first thing e2e/run_e2e.py asks its plain-http dev server (check_setup_flow).
+  expect(await plainHttpServer(() => moved(`${ROUTE}/`))).toEqual([303, "/setup"]);
   await setupAdmin();
 });
 
@@ -69,5 +87,26 @@ describe("local names stay on http", () => {
     for (const host of ["contest", "localhost.example.com", "127.0.0.1.example.com", "test.example.com"]) {
       expect(await moved(`http://${host}/login`), host).toEqual([301, `https://${host}/login`]);
     }
+  });
+});
+
+// The hostname cannot tell such a dev server from the live site, so the switch that makes its
+// cookie usable on http (PIPLAYER_INSECURE_COOKIES=1: npm run dev and every e2e runner pass it,
+// production never does) keeps its pages on http too. e2e/run_e2e.py and run_upload_e2e.py start
+// theirs without --local-upstream.
+describe("a server started for plain http", () => {
+  it("answers its pages over http as before, under the route's host too", async () => {
+    await plainHttpServer(async () => {
+      const res = await ask(`${ROUTE}/login`);
+      expect(res.status).toBe(200);
+      // the cookie a browser on http keeps: no Secure, which is why nothing needs https here
+      expect(res.headers.get("set-cookie")).toMatch(/^piplayer_session=[^;]+; HttpOnly; SameSite=Lax; /);
+      expect(await moved(`${ROUTE}/dashboard`)).toEqual([303, "/login"]);
+      expect((await ask(`${ROUTE}/static/style.css`)).status).toBe(200);
+    });
+  });
+
+  it("without that switch the same address is redirected", async () => {
+    expect(await moved(`${ROUTE}/login`)).toEqual([301, "https://projectors.photogen5000.com/login"]);
   });
 });

@@ -30,10 +30,13 @@ vitest-pool-workers 0.22 accepts (a later date makes `npm test` fail to boot).
 Ahead of everything below: a GET or HEAD over plain http whose path is not under `/api/` answers
 301 to the same address on https, with no cookie and no database read, unless the hostname is
 local (`localhost`, `127.0.0.1`, `[::1]`, or a name ending in `.test` or `.localhost`: the dev
-server and the tests). A browser on http does not keep the Secure session cookie, so a sign-in
-there would look like a wrong password. The device API is answered over http as before: a Pi
-calls it at whatever address its card holds, and a 301 would turn its POSTs into GETs
-(`test/https_redirect.test.js`).
+server and the tests) or the server was started for plain http (`PIPLAYER_INSECURE_COOKIES=1`,
+which `npm run dev` and every e2e runner pass and production never does: `wrangler dev` shows the
+worker the route's host, not a local one, unless it is given `--local-upstream`, and
+`e2e/run_e2e.py` and `run_upload_e2e.py` start theirs without it). A browser on http does not
+keep the Secure session cookie, so a sign-in there would look like a wrong password. The device
+API is answered over http as before: a Pi calls it at whatever address its card holds, and a 301
+would turn its POSTs into GETs (`test/https_redirect.test.js`).
 
 1. `/static/*` → `env.ASSETS.fetch` (public/ is the assets root: `/static/style.css` = `public/style.css`).
 2. `db.assertMigrated(env)` — once per isolate; `meta.schema_version` missing or below
