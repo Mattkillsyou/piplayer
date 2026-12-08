@@ -424,7 +424,7 @@ describe("the page's files as the server sends them", () => {
     expect(css).not.toMatch(/:has\(|\d[dsl]v[hw]\b|color-mix\(|@container|@layer|&\s*[.:#>[]/);
     expect(css).toContain("[hidden] { display: none !important; }");
     expect(css).toMatch(/#play-stage \{[^}]*cursor: none;/);
-    for (const [name, body] of [["play.js and play-sw.js", js], ["play.css", css]]) expect(body, name).not.toMatch(/—|\s–\s/);
+    for (const [name, body] of [["play.js and play-sw.js", js], ["play.css", css]]) expect(body, name).not.toMatch(/\u2014|\s\u2013\s/);
   });
 
   it("the sync query is one the device API takes, and the card gets its status, file, version and model from it", async () => {

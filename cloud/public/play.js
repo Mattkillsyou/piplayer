@@ -185,7 +185,7 @@
       tx.onerror = tx.onabort = () => fail(tx.error);
     }));
   }
-  const span = (sha) => IDBKeyRange.bound(sha + ':', sha + ':￿'); // every key of one file
+  const span = (sha) => IDBKeyRange.bound(sha + ':', sha + ';', false, true); // every key of one file: ';' is the character after ':'
 
   const pieces = (item) => store('readonly', (s) => ranges(item.size_bytes).map((r, i) => s.get(item.sha256 + ':' + i)));
   // An address a <video> or an <img> plays a stored file from: a Blob of its pieces, which the
@@ -238,31 +238,42 @@
   // requestVideoFrameCallback says when that is: in its last half second every frame of the video on
   // screen counts down to it.
   //
-  // How early is each file's own head start (leads). It begins as the time that video took to get
-  // going in one start made out of sight, and after every loop point the incoming video's own
-  // frames say how far behind or ahead it came up: part of that error moves the next head start.
+  // How early is each file's own head start. Every start teaches what it would have needed: a
+  // start made out of sight and the first start on screen say how long the video took to get going,
+  // and after a loop point the incoming video's own frames say how far behind or ahead it came up,
+  // which corrects the head start it had. The next head start is the middle one of the file's last
+  // five, so a steady error goes away and one odd start does not throw the next.
   // `ended` (and `timeupdate`, for a cut-off) is the trigger of last resort, and the only one where
   // requestVideoFrameCallback does not exist. The method and its numbers come from
-  // tools/looper/looptest, which is also where the three constants are to be tuned.
+  // tools/looper/looptest, which is also where to measure a change made here.
 
-  const GAIN = 0.5; // the part of a loop point's error that moves the next head start
-  const STEP = 10;  // ms: the most one loop point may move it, so that one odd start does not throw the next
-  const LEAD = 40;  // ms of head start for a video nothing is known about yet
+  const LEAD = 40; // ms of head start for a video that has never been seen to start
+  // The volume of a video underneath while there is sound: nobody hears it. It is not muted
+  // instead, because Chrome starts a muted video without its sound, and starting the sound as the
+  // video came to the top stopped its picture for 20 to 45 ms (Electron 26 and 45). At this volume
+  // the sound starts with the head start, and the swap only turns it up.
+  const QUIET = 0.0001;
   const hasFrames = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 
   let on = null;        // the cue on screen (see cue)
   let up = null;        // the cue that waits underneath to come next
   let sound = !!looper; // a browser is silent until the Start click
   let lag = 0;          // ms from an animation frame's timestamp to the display, by the latest frame presented
-  const leads = {};     // sha256 -> ms of head start
+  let starts = {};      // sha256 -> the head starts that file's last five starts would have needed, ms
   let due = 0;          // when what is on screen ends, on the clock of animation frame timestamps
   let armed = false;    // that end is under half a second away: the head start is set and the swap watched for
   let kicked = false;   // the head start's moment has come
   let late = false;     // the end has come and what comes next is not ready: the swap waits for it
   let headStart = 0;    // the head start's timer
 
-  const clamp = (ms) => Math.max(0, Math.min(500, ms));
-  const leadOf = (c) => (!c || c.picture ? 0 : leads[c.item.sha256] === undefined ? LEAD : leads[c.item.sha256]);
+  // Kept within what a head start can be: the end is known half a second ahead, and a video that
+  // comes up ahead when started at the swap itself needs less than none (it starts a little after).
+  const learn = (sha, ms) => { starts[sha] = (starts[sha] || []).concat(Math.max(-100, Math.min(500, ms))).slice(-5); };
+  function leadOf(c) {
+    if (!c || c.picture) return 0;
+    const all = starts[c.item.sha256];
+    return all ? all.slice().sort((a, b) => a - b)[(all.length - 1) >> 1] : LEAD;
+  }
   const play = (v) => { const p = v.play(); if (p) p.catch(() => {}); };
 
   slots.forEach((s) => {
@@ -285,11 +296,12 @@
           // The first frame that moves since play(): it tells when the first frame's time began on the display.
           const zero = m.expectedDisplayTime - (m.mediaTime - s.first) * 1000;
           if (c.rehearsing) {
-            if (leads[s.sha] === undefined) leads[s.sha] = clamp(zero - c.since);
+            learn(s.sha, zero - c.since);
             rehearsed(c);
           } else {
-            c.since = 0;
             c.zero = zero;
+            c.took = zero - c.since;
+            c.since = 0;
             judge(c);
           }
         }
@@ -325,7 +337,8 @@
     }
     const busy = on && on.s;
     const s = c.s = slots.find((x) => x !== busy && x.sha === item.sha256) || slots.find((x) => x !== busy);
-    s.v.muted = true; // until it comes to the top: its head start is played underneath
+    s.v.muted = !sound;
+    s.v.volume = QUIET; // until it comes to the top: its head start is played underneath
     if (s.sha === item.sha256) return rewind(c); // it has played this very file: back to its first frame
     s.sha = null;
     source(item).then((url) => {
@@ -364,15 +377,15 @@
     if (up !== c) return;
     c.ready = true;
     if (late) swap();
-    else if (kicked) start(c, false); // its head start has begun without it
+    else if (kicked) start(c); // its head start has begun without it
   }
 
-  // Starts the video that comes next. `timed`: at the moment its head start asked for, so that how
-  // it comes up says something about the head start.
-  function start(c, timed) {
+  // Starts the video that comes next. `lead`: the head start it was given, when it starts at the
+  // moment that asked for; how it then comes up says something about that head start.
+  function start(c, lead) {
     if (c.picture || c.started) return;
     c.started = true;
-    c.timed = timed;
+    c.lead = lead;
     c.since = performance.now();
     play(c.s.v);
   }
@@ -383,11 +396,11 @@
     due = at;
     if (armed) return;
     armed = true;
-    const c = on;
+    const c = on, lead = leadOf(up);
     headStart = setTimeout(() => {
       kicked = true;
-      if (up && up.ready) start(up, true);
-    }, due + lag - leadOf(up) - performance.now());
+      if (up && up.ready) start(up, lead);
+    }, due + lag - lead - performance.now());
     requestAnimationFrame(function tick(ts) {
       if (on !== c || !armed) return; // a cut took this loop point away
       if (ts > due - 4) loopPoint(); else requestAnimationFrame(tick); // the 4 ms: a timestamp that is a little early
@@ -417,10 +430,12 @@
     else {
       // A head start shorter than the way to the display begins after the swap is made. Starting
       // the video here instead brought it up a frame ahead at every loop point (looptest, Electron 26).
-      if (timely && !kicked) setTimeout(() => { if (on === c) start(c, true); }, due + lag - leadOf(c) - performance.now());
-      else start(c, false);
+      const lead = leadOf(c);
+      if (timely && !kicked) setTimeout(() => { if (on === c) start(c, lead); }, due + lag - lead - performance.now());
+      else start(c);
       c.want = timely ? due + lag : 0; // when its first frame's time is to begin on the display
       c.s.v.muted = !sound;
+      c.s.v.volume = 1;
     }
     const top = c.picture ? img : c.s.v;
     [img, slots[0].v, slots[1].v].forEach((el) => el.classList.toggle('on', el === top));
@@ -441,12 +456,22 @@
     advance(c.index);
   }
 
-  // After a loop point: how far behind (or, negative, ahead) the incoming video's first frame came
-  // up moves the head start its file gets next time, by part of the error.
+  // What a start teaches, once the video is on screen and has been seen to move: the head start
+  // that would have brought it up on time. Started at its moment, that is the head start it had
+  // plus how far behind (or, negative, ahead) its first frame's time began; else it is the time the
+  // video took to get going.
   function judge(c) {
-    if (!c.timed || !c.want || !c.zero) return;
-    leads[c.item.sha256] = clamp(leadOf(c) + Math.max(-STEP, Math.min(STEP, (c.zero - c.want) * GAIN)));
-    c.want = 0;
+    if (c !== on || c.zero === undefined) return;
+    learn(c.item.sha256, c.lead !== undefined && c.want ? c.lead + c.zero - c.want : c.took);
+    c.zero = undefined;
+  }
+
+  // The Start click of a plain browser: from here on there is sound. A start with sound takes
+  // longer than a muted one, so what the starts so far taught no longer holds.
+  function soundOn() {
+    sound = true;
+    slots.forEach((s) => { s.v.muted = false; });
+    starts = {};
   }
 
   // Goes to what is cued without waiting for the end of what is on screen: the first item, a new
@@ -731,8 +756,7 @@
       };
       startButton.hidden = false;
       startButton.addEventListener('click', () => {
-        sound = true;
-        if (on && !on.picture) on.s.v.muted = false;
+        soundOn();
         if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
         awake();
         document.addEventListener('visibilitychange', awake); // the browser lets go of the lock whenever the page is hidden
