@@ -64,7 +64,7 @@ describe("play.js: what to fetch next", () => {
     const none = new Set();
     expect(play.nextFile([A, B, C], none, new Map())).toBe(A);
     expect(play.nextFile([A, B, C], new Set([A.sha256]), new Map())).toBe(B);
-    expect(play.nextFile([A, B, C], new Set([A.sha256]), new Map([[B.sha256, "download"]]))).toBe(C);
+    expect(play.nextFile([A, B, C], new Set([A.sha256]), new Map([[B.sha256, "failed"]]))).toBe(C);
     expect(play.nextFile([B, A, C], new Set([A.sha256]), new Map())).toBe(B); // the playlist's order, not the alphabet's
     // the same file twice in a playlist is one download
     expect(play.nextFile([A, { ...A, position: 1 }, B], new Set([A.sha256]), new Map())).toBe(B);
@@ -96,8 +96,8 @@ describe("play.js: when to switch playlists", () => {
     expect(play.verdict(P, N, none, noFail)).toBe("wait");
     expect(play.verdict(P, N, new Set([A.sha256, B.sha256]), noFail)).toBe("wait");
     expect(play.verdict(P, N, new Set([A.sha256, B.sha256, C.sha256]), noFail)).toBe("switch");
-    expect(play.verdict(P, N, new Set([A.sha256]), new Map([[B.sha256, "download"], [C.sha256, "space"]]))).toBe("switch");
-    expect(play.verdict(P, N, none, new Map([[A.sha256, "download"], [B.sha256, "download"], [C.sha256, "download"]]))).toBe("switch");
+    expect(play.verdict(P, N, new Set([A.sha256]), new Map([[B.sha256, "failed"], [C.sha256, "space"]]))).toBe("switch");
+    expect(play.verdict(P, N, none, new Map([[A.sha256, "failed"], [B.sha256, "failed"], [C.sha256, "failed"]]))).toBe("switch");
     // the first playlist of a new computer, and the one after a schedule gap
     expect(play.verdict(null, N, none, noFail)).toBe("wait");
     expect(play.verdict(manifest(null), N, new Set([A.sha256, B.sha256, C.sha256]), noFail)).toBe("switch");
@@ -174,22 +174,22 @@ describe("play.js: sync_error", () => {
   it("names the files that will not play and the files that will not download", () => {
     expect(play.syncError(P, P, new Set([B.sha256]), noFail)).toBe("cannot play: b.mp4");
     expect(play.syncError(P, P, new Set([A.sha256, C.sha256]), noFail)).toBe("cannot play: a.mp4, c.mp4");
-    expect(play.syncError(P, P, none, new Map([[C.sha256, "download"]]))).toBe("cannot download: c.mp4");
-    expect(play.syncError(P, P, new Set([A.sha256]), new Map([[B.sha256, "download"], [C.sha256, "download"]])))
+    expect(play.syncError(P, P, none, new Map([[C.sha256, "failed"]]))).toBe("cannot download: c.mp4");
+    expect(play.syncError(P, P, new Set([A.sha256]), new Map([[B.sha256, "failed"], [C.sha256, "failed"]])))
       .toBe("cannot play: a.mp4; cannot download: b.mp4, c.mp4");
   });
 
   it("puts the Pi's words about space first, because the console keeps the first 200 characters", () => {
     expect(play.syncError(P, P, none, new Map([[B.sha256, "space"]]))).toBe("no space left on device; cannot download: b.mp4");
-    expect(play.syncError(P, P, new Set([A.sha256]), new Map([[B.sha256, "download"], [C.sha256, "space"]])))
+    expect(play.syncError(P, P, new Set([A.sha256]), new Map([[B.sha256, "failed"], [C.sha256, "space"]])))
       .toBe("no space left on device; cannot play: a.mp4; cannot download: b.mp4, c.mp4");
   });
 
   it("reads what plays from the playlist on screen and what downloads from the one coming in, each name once", () => {
     const N = manifest("sha256:n", [C, { ...C, position: 1 }]);
-    expect(play.syncError(P, N, new Set([A.sha256]), new Map([[C.sha256, "download"]]))).toBe("cannot play: a.mp4; cannot download: c.mp4");
+    expect(play.syncError(P, N, new Set([A.sha256]), new Map([[C.sha256, "failed"]]))).toBe("cannot play: a.mp4; cannot download: c.mp4");
     // a file that is no longer in either playlist is not named
-    expect(play.syncError(N, N, new Set([A.sha256]), new Map([[B.sha256, "download"]]))).toBe("");
+    expect(play.syncError(N, N, new Set([A.sha256]), new Map([[B.sha256, "failed"]]))).toBe("");
   });
 });
 

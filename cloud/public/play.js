@@ -317,7 +317,7 @@
 
   // Gets an item ready underneath to come next. A video is loaded, makes one start out of sight (a
   // video's first start is its slowest, and this one says how long the file takes to get going) and
-  // waits, paused on its first frame. A picture is read and decoded.
+  // waits, paused on its first frame. A picture is read.
   function cue(item, index) {
     const kind = showing(item);
     const c = { item, index, picture: kind.picture, seconds: kind.seconds, ready: false };
@@ -329,10 +329,15 @@
       source(item).then((url) => {
         if (up !== c) return URL.revokeObjectURL(url);
         c.url = url;
-        c.probe = new Image(); // held, so the picture is still in the browser's hands when its moment comes
+        // Held, so that the <img> on the stage has the picture whole at once when its moment comes.
+        // It is ready when it is read, not when it is decoded: decode() answers with the next frame
+        // the window draws, and a window that is covered draws none.
+        c.probe = new Image();
+        c.probe.onload = () => ready(c);
+        c.probe.onerror = () => spoiled(c);
         c.probe.src = url;
-        return c.probe.decode().then(() => ready(c));
-      }).catch(() => spoiled(c));
+        c.probe.decode().catch(() => {}); // decoded ahead where it can be, so the swap's frame is not late
+      }, () => spoiled(c));
       return;
     }
     const busy = on && on.s;
@@ -416,9 +421,14 @@
     if (up) giveUpOn(up);
   }
 
-  // The wait has an end: a file that is not ready ten seconds after its moment will not play.
+  // The wait has an end: a file that is not ready ten seconds after its moment will not play. Not
+  // in a page nobody can see: there the browser decodes no picture and shows no frame, and the wait
+  // goes on until somebody can.
   function giveUpOn(c) {
-    setTimeout(() => { if (up === c && !c.ready) spoiled(c); }, 10000);
+    setTimeout(() => {
+      if (up !== c || c.ready) return;
+      if (document.hidden) giveUpOn(c); else spoiled(c);
+    }, 10000);
   }
 
   // The swap: what waited underneath comes to the top, and what was there stops.
@@ -558,10 +568,13 @@
     }
   }
 
+  // A write to the store: false when it is refused, for which a full disk is the usual reason.
+  const write = (work) => store('readwrite', work).then(() => true, () => false);
+
   // One file: the pieces it lacks, then its check. 'ok'; 'failed' (the server will never give it, or
-  // it came out wrong twice); 'changed' (403: it is not in the playlist the server now serves);
-  // 'stop' (anything else: go on from the first missing piece after the next sync). An error of the
-  // store is thrown.
+  // it came out wrong twice); 'space' (the store would not take it); 'changed' (403: it is not in
+  // the playlist the server now serves); 'stop' (anything else: go on from the first missing piece
+  // after the next sync). A store that cannot be read throws.
   async function fetchFile(item) {
     const lacks = missing(item, await store('readonly', (s) => s.getAllKeys(span(item.sha256))));
     const all = ranges(item.size_bytes);
@@ -573,13 +586,10 @@
       if (got === 403) return 'changed';
       if (got === 400 || got === 404 || got === 416) return 'failed';
       if (!(got instanceof Blob) || got.size !== b - a + 1) return 'stop';
-      await store('readwrite', (s) => s.put(got, item.sha256 + ':' + i));
+      if (!(await write((s) => s.put(got, item.sha256 + ':' + i)))) return 'space';
     }
-    if (await checks(item)) {
-      await store('readwrite', (s) => s.put(true, item.sha256 + ':ok'));
-      return 'ok';
-    }
-    await store('readwrite', (s) => s.delete(span(item.sha256)));
+    if (await checks(item)) return (await write((s) => s.put(true, item.sha256 + ':ok'))) ? 'ok' : 'space';
+    await write((s) => s.delete(span(item.sha256)));
     if (again.has(item.sha256)) return 'failed';
     again.add(item.sha256);
     return fetchFile(item); // once more
@@ -593,8 +603,7 @@
     try {
       for (let item; (item = nextFile(items(wanted()), ok, failed));) {
         const book = failed; // a playlist that changes during the download starts a new one
-        // A piece that cannot be written (a full disk is the usual reason) fails the file for lack of space.
-        const end = await fetchFile(item).catch(() => 'space');
+        const end = await fetchFile(item).catch(() => 'stop'); // the store could not be read: once more after the next sync
         if (end === 'changed') {
           // Not an error: ask what the playlist now is, at once, one time. When the first download
           // after that is refused too, the regular sync is soon enough: a 403 never makes a loop.
