@@ -14,7 +14,8 @@ Then the browser half: a headless Chrome driven over the DevTools protocol (the 
 package that uvicorn[standard] pulls into cms/.venv; no other dependency) logs in through the
 real form, opens /library, puts three real File objects into the file picker (DataTransfer is
 the only way any automation fills <input type=file>), submits, and records every progress bar
-state upload.js renders: hashing %, upload %, the 409 detail text, the final status line.
+state upload.js renders: hashing %, upload %, the note on a file the library already holds, the
+final status line.
 Signed out again, it opens an upload link's page (pages/links.js) the way the roommate would and
 sends a file the library already holds plus a new one to two projectors, with the new file's
 part losing its connection once (Fetch.failRequest): upload.js must send it again, the page
@@ -208,7 +209,8 @@ def check_uploads(base):
     r = s.head("%s/api/media/%s" % (base, row["filename"]))
     assert r.status_code == 200 and int(r.headers["Content-Length"]) == size, r.headers
 
-    # duplicate content -> 409 with the existing name, no upload row
+    # duplicate content -> 409 with the existing name, no upload row (an init that names no
+    # playlist, as here; one that does puts the file in that playlist instead: the browser half)
     r = s.post(base + "/library/upload/init", json=dict(init_body, name="renamed copy.mp4"))
     assert r.status_code == 409, (r.status_code, r.text[:200])
     assert r.json()["detail"] == "Already in the library as '%s'." % init_body["name"], r.text
@@ -355,8 +357,10 @@ def start_chrome(chrome):
 
 # Runs inside /library: fills the picker with a real PNG, a 12 MiB "video" (random bytes, so
 # the <video> metadata probe fails and nulls are sent, as for an undecodable file) and a copy
-# of it (409 duplicate inside the same batch, which also keeps upload.js from reloading the
-# page so the log survives), submits, and returns every progress-bar transition per row.
+# of it (in the library, and in the Default that "Add to" names, by the time its turn comes: init
+# answers {existing: true, added: false}, nothing is sent and its row says so, which also keeps
+# upload.js from reloading the page so the log survives), submits, and returns every progress-bar
+# transition per row.
 UPLOAD_JS = r"""
 (async () => {
   const input = document.getElementById('file-input');
@@ -386,7 +390,8 @@ UPLOAD_JS = r"""
     }, 25);
   });
   return { status: status.textContent, files: input.files.length, disabled: document.querySelector('#upload-form button').disabled,
-           rows: Array.prototype.map.call(queue.children, (li) => li.lastElementChild.textContent), log };
+           rows: Array.prototype.map.call(queue.children, (li) => li.lastElementChild.textContent),
+           classes: Array.prototype.map.call(queue.children, (li) => li.lastElementChild.className), log };
 })()
 """
 
@@ -541,28 +546,33 @@ def check_browser_upload(base, chrome):
     finally:
         stop(proc)
 
-    assert out["status"] == "2 of 3 file(s) uploaded; see the errors above. Reload the page to see them in the list.", out
-    assert out["rows"] == ["Done.", "Done.", "Error: Already in the library as 'browser clip.mp4'."], out["rows"]
+    # the copy is not an error: the library holds it already, in the Default that "Add to" names,
+    # so its row says so (the row's own muted line, the bar full), the status line counts it and
+    # nothing on the page is drawn as an error
+    assert out["status"] == "Upload complete; 1 file was already in the library (see above). Reload the page to see the changes.", out
+    assert out["rows"] == ["Done.", "Done.", "Already in the library and in Default."], out["rows"]
+    assert out["classes"] == ["muted", "muted", "muted"], out["classes"]
     assert out["files"] == 0 and out["disabled"] is False, out   # picker cleared, button re-enabled
-    assert 'class="alert error"' in page, page[:800]
+    assert 'class="alert error"' not in page, page[max(0, page.find('class="alert error"') - 300):][:800]
     rows = [[v, t] for i, v, t in out["log"] if i == 1]      # the 12 MiB file
     texts = [t for _, t in rows]
     for want in ["Hashing 67%", "Hashing 100%", "Starting upload...",
-                 "Uploading 12.0 / 12.0 MB (100%)", "Upload received, saving...", "Done."]:
+                 "Uploading 12 MB / 12 MB (100%)", "Upload received, saving...", "Done."]:
         assert want in texts, (want, texts)
     # byte progress between the parts (upload.js reports the XHR progress events, so the exact
-    # steps depend on the network; at least one lands strictly between 0 and 100)
-    mid = [t for t in texts if re.match(r"^Uploading \d+\.\d / 12\.0 MB \((\d+)%\)$", t) and 0 < int(t.rsplit("(", 1)[1][:-2]) < 100]
+    # steps depend on the network; at least one lands strictly between 0 and 100). Sizes as
+    # upload.js size() writes them: one decimal under 10, whole from 10 up, with the unit.
+    mid = [t for t in texts if re.match(r"^Uploading (?:\d\.\d|\d+) [KM]B / 12 MB \((\d+)%\)$", t) and 0 < int(t.rsplit("(", 1)[1][:-2]) < 100]
     assert mid, texts
-    order = [texts.index(w) for w in ("Hashing 67%", "Starting upload...", "Uploading 12.0 / 12.0 MB (100%)", "Done.")]
+    order = [texts.index(w) for w in ("Hashing 67%", "Starting upload...", "Uploading 12 MB / 12 MB (100%)", "Done.")]
     assert order == sorted(order), texts
     uploading = [v for v, t in rows[texts.index("Starting upload..."):]]
     assert uploading == sorted(uploading) and uploading[0] == 0 and uploading[-1] == 100, uploading
     assert any(0 < v < 100 for v in uploading), uploading  # the bar visibly moved between the two parts
     hashing = [v for v, t in rows if t.startswith("Hashing")]
     assert hashing == sorted(hashing) and hashing[-1] == 100, hashing
-    assert [t for i, v, t in out["log"] if i == 2][-1] == "Error: Already in the library as 'browser clip.mp4'.", out["log"]
-    for i in (0, 1):
+    assert [t for i, v, t in out["log"] if i == 2][-1] == "Already in the library and in Default.", out["log"]
+    for i in (0, 1, 2):
         assert [v for j, v, t in out["log"] if j == i][-1] == 100
 
     media = d1("SELECT original_name, filename, media_type, size_bytes, width, height, duration_seconds, sha256 "
