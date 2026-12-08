@@ -442,6 +442,23 @@ describe("the Devices page for a computer", () => {
     expect(await detail(await sync(pc), 401)).toBe("Invalid device token");
   });
 
+  // An admin takes the editor's row into the admin's own account: the notice that follows, and the old token is dead.
+  const handOver = async (d) => {
+    const res = await post(r.admin, `/devices/${d.id}/owner`, { owner_id: String(r.ids.admin) });
+    expect([res.status, res.headers.get("location")]).toEqual([303, "/devices"]);
+    expect(await detail(await sync(d), 401)).toBe("Invalid device token");
+    return banner(r.admin, "ok");
+  };
+
+  it("a computer handed to another account: the notice says what is left to do, delete the card and add the computer again", async () => {
+    expect(await handOver(await computer("Foyer screen"))).toBe("Owner changed. The computer is signed out: delete this card and add the computer again from its sign-in screen.");
+  });
+
+  it("a Pi handed to another account: the notice is what it was", async () => {
+    expect(await handOver(await device("foyer-pi", "Foyer Pi")))
+      .toBe("Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).");
+  });
+
   it("Update all players skips computers: none gets the command, none counts as not checking in", async () => {
     await query("DELETE FROM devices");
     const pc = await computer("Never seen screen"); // never checks in below

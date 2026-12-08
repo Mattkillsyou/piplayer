@@ -1151,11 +1151,13 @@ async function devicesSetProjector(ctx) {
 // then, and it plays the site admin's content). What it pointed at that is not the new account's
 // goes (accounts.reassignDevice: playlist and group cleared, schedule rules deleted), so it never
 // plays the old account's content; its tunnel's Access list becomes the new account's operators.
+// A computer's new token can go nowhere (no Token / install, no card to flash), so its notice
+// says what is left: delete the card and add the computer again.
 async function devicesSetOwner(ctx) {
   auth.requireRole(ctx, "admin");
   const deviceId = idParam(ctx.params.device_id, "device_id");
   const ownerId = intField(str(await ctx.form(), "owner_id"), "owner_id");
-  await requireDevice(ctx, deviceId);
+  const { kind } = await requireDevice(ctx, deviceId);
   const owner = ownerId === null ? null : await db.first(ctx.env, "SELECT username FROM users WHERE id = ?", ownerId);
   if (ownerId !== null && !owner) fail(404, "User not found");
   const moved = await accounts.reassignDevice(ctx, deviceId, ownerId);
@@ -1169,7 +1171,9 @@ async function devicesSetOwner(ctx) {
   if (tunnelError) return auth.flashRedirect(ctx, "/devices", `Owner changed and the projector signed out. ${tunnelError}`, "error");
   if (accessError) return auth.flashRedirect(ctx, "/devices", `Owner changed, but the camera access list could not be updated: ${accessError}. Click Recreate tunnel to try again.`, "error");
   if (moved.content_changed) {
-    return auth.flashRedirect(ctx, "/devices", `Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).`);
+    return auth.flashRedirect(ctx, "/devices", kind === "computer"
+      ? "Owner changed. The computer is signed out: delete this card and add the computer again from its sign-in screen."
+      : `Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).`);
   }
   return redirect(cardUrl(deviceId));
 }

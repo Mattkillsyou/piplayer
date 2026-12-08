@@ -751,6 +751,7 @@ what the device reports about itself (`pi_model`, `camera_supported`).
 | `POST /api/operator/devices` with a computer's id | as for any known id of the caller's own (`api.registerDevice`): a new token, and the row is a `'pi'` again with `camera_supported` NULL, so the computer's token answers 401 from then on |
 | `POST /devices/:id/command` | `force-sync` and `restart-mpv` only (`COMPUTER_COMMANDS`). Every other command, and `/projector`, `/camera-url`, `/camera-source`, `/tunnel` and `/regen-token`: 400 `Not available for a computer` (`requirePi`, the first thing asked of the row `requireDevice` returns: what a handler checks before it loads the row still comes first, and another account's row is still a 404) |
 | `POST /devices/update-all` | computers are skipped, in the count of those not checking in too; the button shows only when the list holds a Pi |
+| `POST /devices/:id/owner` | as for a Pi, the new token included when the content account changes. No route hands a computer that token, so its notice is "Owner changed. The computer is signed out: delete this card and add the computer again from its sign-in screen."; a Pi's notice is unchanged |
 | Devices row, Dashboard tile | no Camera block, Projector block, Reboot, updates or Token / install; Resync, Restart playback, the notice after them and the delete confirmation say "the computer". A Pi's card is unchanged |
 
 ## Accounts (`accounts.js`, migration 0016)
