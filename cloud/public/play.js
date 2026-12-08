@@ -1,0 +1,755 @@
+// The player page's script (src/pages/play.js sends the frame). A computer that opens /play becomes a
+// looper: somebody signed in to the console names it once, and from then on it holds a device token
+// of its own and plays what the console sends it, as a Raspberry Pi player does: the same sync, the
+// same files, the same commands and screenshots.
+//
+//   localStorage  looper.device    {device_id, name, token}, as POST /play/register answered
+//                 looper.manifest  the sync answer now on screen, so a start with no network plays
+//   IndexedDB     "looper", store "pieces": <sha256>:<n> is piece n of a file (a Blob of 16 MiB, the
+//                 last one shorter), <sha256>:ok is true once the whole file passed its check
+//
+// In the desktop app (tools/looper) window.looper exists: sound is on at once, and the app sees to
+// full screen and to a screen that stays awake. A plain browser gives those for one click, so there
+// is a Start button. Kept within what Chrome 102 runs.
+(function () {
+  'use strict';
+
+  // ---- the decisions, as plain functions (test/play_page.test.js) ---------------------------------
+
+  const PIECE = 16777216; // bytes in a stored piece
+
+  // The byte ranges a file is fetched and stored in: [first, last] of every piece.
+  function ranges(size) {
+    const all = [];
+    for (let a = 0; a < size; a += PIECE) all.push([a, Math.min(a + PIECE, size) - 1]);
+    return all;
+  }
+
+  const items = (m) => (m && m.playlist && m.playlist.items) || [];
+  // What a sync answer plays, as one value: its playlist hash, or null with nothing to play.
+  const hashOf = (m) => (items(m).length ? m.playlist.hash : null);
+
+  // The file to fetch next: the first item, in playlist order, that is neither checked nor failed.
+  function nextFile(list, ok, failed) {
+    return list.find((it) => !ok.has(it.sha256) && !failed.has(it.sha256)) || null;
+  }
+
+  // The pieces of a file still to fetch, given the keys stored for it.
+  function missing(item, keys) {
+    const have = new Set(keys);
+    return ranges(item.size_bytes).map((r, i) => i).filter((i) => !have.has(item.sha256 + ':' + i));
+  }
+
+  // What a fresh sync answer means for the one on screen: 'same' (nothing changes), 'idle' (nothing
+  // to play: switch at once), 'switch' (every file is checked or failed: switch at once) or 'wait'
+  // (the one on screen plays on while the files come in).
+  function verdict(shown, fresh, ok, failed) {
+    if (hashOf(fresh) === hashOf(shown)) return 'same';
+    if (hashOf(fresh) === null) return 'idle';
+    return items(fresh).every((it) => ok.has(it.sha256) || failed.has(it.sha256)) ? 'switch' : 'wait';
+  }
+
+  // The stored keys a playlist does not use: every key whose sha256 is none of its items'.
+  function stale(keys, list) {
+    const used = new Set(list.map((it) => it.sha256));
+    return keys.filter((key) => !used.has(String(key).split(':')[0]));
+  }
+
+  // How an item is shown: a picture for `seconds`, or a video to its end with `seconds` as a cut-off
+  // (null: none). The console's rule is playSeconds in src/manifest.js. An animated GIF is a video to
+  // the console and a picture here, where an <img> animates it.
+  function showing(item) {
+    const eff = item.effective_duration_seconds > 0 ? item.effective_duration_seconds : null;
+    const nat = item.natural_duration_seconds > 0 ? item.natural_duration_seconds : null;
+    if (item.media_type === 'image') return { picture: true, seconds: eff || 10 };
+    if (String(item.filename).toLowerCase().endsWith('.gif')) return { picture: true, seconds: eff || nat || 10 };
+    return { picture: false, seconds: eff };
+  }
+
+  // The index of the item that follows index `from`, going round, or -1 when none can be played.
+  function nextIndex(list, from, playable) {
+    for (let k = 1; k <= list.length; k++) {
+      const i = (from + k) % list.length;
+      if (playable(list[i])) return i;
+    }
+    return -1;
+  }
+
+  // sync_error. `unplayable` holds the sha256 of what would not play on screen, `failed` (sha256 ->
+  // why) what would not download for the playlist that is wanted. The Pi's words about space come
+  // first, as on the Pi, because the console keeps the first 200 characters.
+  function syncError(shown, wanted, unplayable, failed) {
+    const names = (m, bad) => [...new Set(items(m).filter((it) => bad.has(it.sha256)).map((it) => it.filename))].join(', ');
+    const play = names(shown, unplayable), download = names(wanted, failed);
+    return [
+      [...failed.values()].includes('space') && 'no space left on device',
+      play && 'cannot play: ' + play,
+      download && 'cannot download: ' + download,
+    ].filter(Boolean).join('; ');
+  }
+
+  // The query of a sync. `now` is what is on screen, {index, filename}, or null when idle: then the
+  // position and the name are left out, because an empty position is a 400. `looper` is the app's
+  // window.looper, or nothing in a browser.
+  function syncQuery(now, error, looper) {
+    const q = new URLSearchParams({ player_status: now ? 'playing' : 'idle' });
+    if (now) {
+      q.set('current_position', now.index);
+      q.set('current_filename', now.filename);
+    }
+    q.set('player_version', looper ? looper.version : '1.0.0');
+    q.set('sync_error', error);
+    q.set('pi_model', (looper && { win32: 'Windows app', darwin: 'Mac app' }[looper.platform]) || 'Browser');
+    return q.toString();
+  }
+
+  if (typeof document === 'undefined') { // the tests: no page to run
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, nextIndex, syncError, syncQuery };
+    return;
+  }
+
+  const $ = (id) => document.getElementById(id);
+  const looper = window.looper; // the app's bridge (tools/looper/preload.js)
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  // A stored value that does not parse counts as absent.
+  const read = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } };
+  let device = read('looper.device');
+
+  // The worker keeps the page and its files for a start with no network (play-sw.js).
+  if (navigator.serviceWorker) navigator.serviceWorker.register('/play-sw.js', { scope: '/play' }).catch(() => {});
+
+  // ---- setup: no device stored ---------------------------------------------------------------------
+
+  function setup() {
+    $('play-setup').hidden = false;
+    const form = $('play-form'), error = $('play-error');
+    if (!form) return; // nobody signed in, or a viewer: the page has Sign in, and nothing for this script to do
+    let busy = false;
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (busy) return; // a second click would add a second computer
+      busy = true;
+      error.hidden = true;
+      fetch('/play/register', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content },
+        body: JSON.stringify({ name: form.elements.name.value }),
+      }).then((res) => {
+        if (res.type === 'opaqueredirect') { // the session ran out while the form was open
+          location.href = '/login?next=/play';
+          return null;
+        }
+        return res.text().then((text) => {
+          const body = JSON.parse(text);
+          if (res.status !== 200 || ![body.device_id, body.name, body.token].every((v) => typeof v === 'string')) throw body;
+          // That answer also ended the console session: from here on this computer holds its own token and nothing else.
+          localStorage.setItem('looper.device', text);
+          device = body;
+          $('play-setup').hidden = true;
+          playing();
+        });
+      }).catch((e) => {
+        busy = false;
+        error.textContent = e && typeof e.detail === 'string' ? e.detail : 'Cannot reach the server';
+        error.hidden = false;
+      });
+    });
+  }
+
+  // ---- stored files ----------------------------------------------------------------------------------
+
+  let opened = null;
+  function database() {
+    return opened || (opened = new Promise((done, fail) => {
+      const req = indexedDB.open('looper', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('pieces');
+      req.onsuccess = () => {
+        req.result.onclose = () => { opened = null; }; // the browser closed it under the page: open it again next time
+        done(req.result);
+      };
+      req.onerror = () => {
+        opened = null;
+        fail(req.error);
+      };
+    }));
+  }
+
+  // One transaction on the store. `work` makes the requests; the answer is the result of the request
+  // it returns (of each, when it returns several) once the transaction is through.
+  function store(mode, work) {
+    return database().then((db) => new Promise((done, fail) => {
+      const tx = db.transaction('pieces', mode);
+      const req = work(tx.objectStore('pieces'));
+      tx.oncomplete = () => done(Array.isArray(req) ? req.map((r) => r.result) : req && req.result);
+      tx.onerror = tx.onabort = () => fail(tx.error);
+    }));
+  }
+  const span = (sha) => IDBKeyRange.bound(sha + ':', sha + ':￿'); // every key of one file
+
+  const pieces = (item) => store('readonly', (s) => ranges(item.size_bytes).map((r, i) => s.get(item.sha256 + ':' + i)));
+  // An address a <video> or an <img> plays a stored file from: a Blob of its pieces, which the
+  // browser reads off the disk as they are played. A file is never in memory whole.
+  const source = (item) => pieces(item).then((list) => URL.createObjectURL(new Blob(list, { type: list[0].type })));
+
+  // ---- the device API --------------------------------------------------------------------------------
+
+  // Every call carries the computer's own token, never the console's cookie, and is never answered
+  // from a cache. `read` takes what it needs from the response, and what it leaves is not downloaded
+  // (a 200 with a whole file in it, where a piece was asked for); `patience` (ms) ends a call that hangs.
+  function api(path, init, read, patience) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), patience || 25000);
+    return fetch('/api/' + path, Object.assign({ cache: 'no-store', credentials: 'omit', signal: stop.signal }, init,
+      { headers: Object.assign({ Authorization: 'Bearer ' + device.token }, init && init.headers) }))
+      .then(read).finally(() => {
+        clearTimeout(timer);
+        stop.abort();
+      });
+  }
+
+  // ---- the stage -------------------------------------------------------------------------------------
+  // Everything in #play-stage is made here: the Start button first (play.css keeps the pointer for
+  // what follows it), two videos and a picture on top of each other, and the idle screen.
+
+  const stage = $('play-stage');
+  const add = (tag, props) => stage.appendChild(Object.assign(document.createElement(tag), props));
+  const startButton = add('button', { id: 'play-start', type: 'button', className: 'btn', textContent: 'Start', hidden: true });
+  const slots = [0, 1].map(() => ({ v: add('video', { preload: 'auto', muted: true }), sha: null, url: null, first: null }));
+  // decoding sync: the picture comes up whole in one frame, never a frame of black first
+  const img = add('img', { alt: '', decoding: 'sync' });
+  const idle = add('div', { id: 'play-idle', hidden: true });
+  idle.appendChild(document.createElement('div')).textContent = 'STANDING BY';
+  const idleName = idle.appendChild(document.createElement('p'));
+
+  let shown = read('looper.manifest'); // the sync answer on screen
+  let latest = null;                   // the newest sync answer of this page life
+  // The computer's name is untrusted text: it only ever goes into textContent and fillText.
+  const nameNow = () => { const m = latest || shown; return (m && m.device && m.device.name) || device.name; };
+
+  // ---- the loop point --------------------------------------------------------------------------------
+  // A looper that hitches where a clip starts over is no use, and <video loop> loses about 100 ms
+  // after every wrap. So there are two <video> elements, one on top of the other, both always laid
+  // out. The one underneath holds what comes next (the same file again when the playlist is one
+  // clip), paused on its first frame. A paused video takes tens of milliseconds to get going, more
+  // with sound, and would spend them all on its first frame if it came to the top as it starts. So
+  // it is started early, silent and underneath, and comes to the top already moving, in the
+  // animation frame that reaches the display as the last frame's time is up.
+  // requestVideoFrameCallback says when that is: in its last half second every frame of the video on
+  // screen counts down to it.
+  //
+  // How early is each file's own head start (leads). It begins as the time that video took to get
+  // going in one start made out of sight, and after every loop point the incoming video's own
+  // frames say how far behind or ahead it came up: part of that error moves the next head start.
+  // `ended` (and `timeupdate`, for a cut-off) is the trigger of last resort, and the only one where
+  // requestVideoFrameCallback does not exist. The method and its numbers come from
+  // tools/looper/looptest, which is also where the three constants are to be tuned.
+
+  const GAIN = 0.5; // the part of a loop point's error that moves the next head start
+  const STEP = 10;  // ms: the most one loop point may move it, so that one odd start does not throw the next
+  const LEAD = 40;  // ms of head start for a video nothing is known about yet
+  const hasFrames = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+
+  let on = null;        // the cue on screen (see cue)
+  let up = null;        // the cue that waits underneath to come next
+  let sound = !!looper; // a browser is silent until the Start click
+  let lag = 0;          // ms from an animation frame's timestamp to the display, by the latest frame presented
+  const leads = {};     // sha256 -> ms of head start
+  let due = 0;          // when what is on screen ends, on the clock of animation frame timestamps
+  let armed = false;    // that end is under half a second away: the head start is set and the swap watched for
+  let kicked = false;   // the head start's moment has come
+  let late = false;     // the end has come and what comes next is not ready: the swap waits for it
+  let headStart = 0;    // the head start's timer
+
+  const clamp = (ms) => Math.max(0, Math.min(500, ms));
+  const leadOf = (c) => (!c || c.picture ? 0 : leads[c.item.sha256] === undefined ? LEAD : leads[c.item.sha256]);
+  const play = (v) => { const p = v.play(); if (p) p.catch(() => {}); };
+
+  slots.forEach((s) => {
+    const v = s.v;
+    const cueOf = () => (up && up.s === s ? up : on && on.s === s ? on : null);
+    v.addEventListener('error', () => { if (cueOf()) spoiled(cueOf()); });
+    // A video swapped out as it ends can still deliver its `ended` afterwards: that one is no loop point.
+    v.addEventListener('ended', () => { if (on && on.s === s) loopPoint(); });
+    v.addEventListener('timeupdate', () => { if (on && on.s === s && on.seconds && v.currentTime >= (s.first || 0) + on.seconds) loopPoint(); });
+    if (hasFrames) {
+      v.requestVideoFrameCallback(function frame(now, m) {
+        v.requestVideoFrameCallback(frame);
+        lag = m.expectedDisplayTime - now;
+        // Never taken to be 0: Chrome 116 gives the first frame of a clip with sound 0.021333. The
+        // lowest time seen, in case the first frame presented was not the first of the file.
+        if (s.first === null || m.mediaTime < s.first) s.first = m.mediaTime;
+        const c = cueOf();
+        if (!c) return;
+        if (c.since && m.mediaTime > s.first) {
+          // The first frame that moves since play(): it tells when the first frame's time began on the display.
+          const zero = m.expectedDisplayTime - (m.mediaTime - s.first) * 1000;
+          if (c.rehearsing) {
+            if (leads[s.sha] === undefined) leads[s.sha] = clamp(zero - c.since);
+            rehearsed(c);
+          } else {
+            c.since = 0;
+            c.zero = zero;
+            judge(c);
+          }
+        }
+        if (c === on) {
+          const end = c.seconds ? Math.min(v.duration, s.first + c.seconds) : v.duration;
+          const left = (end - m.mediaTime) * 1000; // ms from this frame's coming up to the end
+          if (left <= 500) aim(now + left);
+        }
+      });
+    }
+  });
+  img.addEventListener('error', () => { if (on && on.picture) spoiled(on); });
+
+  // Gets an item ready underneath to come next. A video is loaded, makes one start out of sight (a
+  // video's first start is its slowest, and this one says how long the file takes to get going) and
+  // waits, paused on its first frame. A picture is read and decoded.
+  function cue(item, index) {
+    const kind = showing(item);
+    const c = { item, index, picture: kind.picture, seconds: kind.seconds, ready: false };
+    if (up && up.s) up.s.v.pause(); // what was cued before may be rehearsing, or have begun its head start
+    if (up && up.url) URL.revokeObjectURL(up.url);
+    up = c;
+    if (late) giveUpOn(c);
+    if (c.picture) {
+      source(item).then((url) => {
+        if (up !== c) return URL.revokeObjectURL(url);
+        c.url = url;
+        c.probe = new Image(); // held, so the picture is still in the browser's hands when its moment comes
+        c.probe.src = url;
+        return c.probe.decode().then(() => ready(c));
+      }).catch(() => spoiled(c));
+      return;
+    }
+    const busy = on && on.s;
+    const s = c.s = slots.find((x) => x !== busy && x.sha === item.sha256) || slots.find((x) => x !== busy);
+    s.v.muted = true; // until it comes to the top: its head start is played underneath
+    if (s.sha === item.sha256) return rewind(c); // it has played this very file: back to its first frame
+    s.sha = null;
+    source(item).then((url) => {
+      if (up !== c) return URL.revokeObjectURL(url);
+      if (s.url) URL.revokeObjectURL(s.url);
+      Object.assign(s, { url, sha: item.sha256, first: null });
+      s.v.addEventListener('canplaythrough', () => { if (up === c) rehearse(c); }, { once: true });
+      s.v.src = url;
+    }, () => spoiled(c));
+  }
+
+  function rehearse(c) {
+    if (!hasFrames) return ready(c); // no way to tell when it moves
+    c.rehearsing = true;
+    c.since = performance.now();
+    c.patience = setTimeout(() => rehearsed(c), 1000); // no frame came: go on without the measure
+    play(c.s.v);
+  }
+
+  function rehearsed(c) {
+    if (!c.rehearsing) return;
+    c.rehearsing = false;
+    c.since = 0;
+    clearTimeout(c.patience);
+    if (up !== c) return;
+    c.s.v.pause();
+    rewind(c);
+  }
+
+  function rewind(c) {
+    c.s.v.addEventListener('seeked', () => ready(c), { once: true });
+    c.s.v.currentTime = 0;
+  }
+
+  function ready(c) {
+    if (up !== c) return;
+    c.ready = true;
+    if (late) swap();
+    else if (kicked) start(c, false); // its head start has begun without it
+  }
+
+  // Starts the video that comes next. `timed`: at the moment its head start asked for, so that how
+  // it comes up says something about the head start.
+  function start(c, timed) {
+    if (c.picture || c.started) return;
+    c.started = true;
+    c.timed = timed;
+    c.since = performance.now();
+    play(c.s.v);
+  }
+
+  // What is on screen ends at `at`. The first call, under half a second before, sets the head start
+  // and watches for the animation frame the swap belongs in; every later frame makes `due` more exact.
+  function aim(at) {
+    due = at;
+    if (armed) return;
+    armed = true;
+    const c = on;
+    headStart = setTimeout(() => {
+      kicked = true;
+      if (up && up.ready) start(up, true);
+    }, due + lag - leadOf(up) - performance.now());
+    requestAnimationFrame(function tick(ts) {
+      if (on !== c || !armed) return; // a cut took this loop point away
+      if (ts > due - 4) loopPoint(); else requestAnimationFrame(tick); // the 4 ms: a timestamp that is a little early
+    });
+  }
+
+  // What is on screen is over. When what comes next is not ready the swap waits until it is, and
+  // what is on screen stays up meanwhile: nothing goes black at a loop point.
+  function loopPoint() {
+    if (up && up.ready) return swap();
+    if (late) return;
+    late = true;
+    if (up) giveUpOn(up);
+  }
+
+  // The wait has an end: a file that is not ready ten seconds after its moment will not play.
+  function giveUpOn(c) {
+    setTimeout(() => { if (up === c && !c.ready) spoiled(c); }, 10000);
+  }
+
+  // The swap: what waited underneath comes to the top, and what was there stops.
+  function swap() {
+    const c = up, old = on;
+    const timely = armed && !late; // made at the end of what was on screen, not after a wait or a cut
+    clearTimeout(headStart);
+    if (c.picture) img.src = c.url;
+    else {
+      // A head start shorter than the way to the display begins after the swap is made. Starting
+      // the video here instead brought it up a frame ahead at every loop point (looptest, Electron 26).
+      if (timely && !kicked) setTimeout(() => { if (on === c) start(c, true); }, due + lag - leadOf(c) - performance.now());
+      else start(c, false);
+      c.want = timely ? due + lag : 0; // when its first frame's time is to begin on the display
+      c.s.v.muted = !sound;
+    }
+    const top = c.picture ? img : c.s.v;
+    [img, slots[0].v, slots[1].v].forEach((el) => el.classList.toggle('on', el === top));
+    idle.hidden = true;
+    on = c;
+    up = null;
+    armed = kicked = late = false;
+    if (old && old.picture) {
+      if (!c.picture) img.removeAttribute('src'); // an animated GIF would run on underneath
+      URL.revokeObjectURL(old.url);
+    } else if (old) old.s.v.pause(); // so the old sound never runs under the new
+    if (c.picture) {
+      const end = performance.now() + c.seconds * 1000;
+      setTimeout(() => { if (on === c) aim(end); }, c.seconds * 1000 - 500);
+      setTimeout(() => { if (on === c) loopPoint(); }, c.seconds * 1000 + 250); // the last resort, as `ended` is for a video
+    }
+    judge(c);
+    advance(c.index);
+  }
+
+  // After a loop point: how far behind (or, negative, ahead) the incoming video's first frame came
+  // up moves the head start its file gets next time, by part of the error.
+  function judge(c) {
+    if (!c.timed || !c.want || !c.zero) return;
+    leads[c.item.sha256] = clamp(leadOf(c) + Math.max(-STEP, Math.min(STEP, (c.zero - c.want) * GAIN)));
+    c.want = 0;
+  }
+
+  // Goes to what is cued without waiting for the end of what is on screen: the first item, a new
+  // playlist, a file that broke.
+  function cut() {
+    armed = kicked = false;
+    clearTimeout(headStart);
+    loopPoint();
+  }
+
+  // Nothing to play: an empty stage, and the idle screen.
+  function stop() {
+    clearTimeout(headStart);
+    slots.forEach((s) => {
+      s.v.pause();
+      s.v.removeAttribute('src');
+      s.v.load();
+      s.v.classList.remove('on');
+      if (s.url) URL.revokeObjectURL(s.url);
+      s.url = s.sha = s.first = null;
+    });
+    [on, up].forEach((c) => { if (c && c.url) URL.revokeObjectURL(c.url); });
+    img.removeAttribute('src');
+    img.classList.remove('on');
+    on = up = null;
+    armed = kicked = late = false;
+    idle.hidden = false;
+  }
+
+  // ---- the playlist on screen ------------------------------------------------------------------------
+
+  const ok = new Set();         // sha256 of every file stored whole and checked
+  let unplayable = new Set();   // sha256 of what would not play since the playlist on screen came up
+  const playable = (it) => ok.has(it.sha256) && !unplayable.has(it.sha256);
+
+  // Cues the item that follows index `from`, going round; `now` goes to it at once. With nothing
+  // that can be played the page is idle.
+  function advance(from, now) {
+    const list = items(shown), i = nextIndex(list, from, playable);
+    if (i < 0) return stop();
+    cue(list[i], i);
+    if (now) cut();
+  }
+
+  // A file that will not play: its element raised `error`, it could not be read, or it never got
+  // ready. It is passed over, and named in sync_error, until the playlist changes or the page reloads.
+  function spoiled(c) {
+    if (c !== on && c !== up) return;
+    if (c.s) c.s.sha = null; // its video holds nothing worth going back to
+    unplayable.add(c.item.sha256);
+    advance(c.index, c === on);
+  }
+
+  // ---- files: fetch, check, switch -------------------------------------------------------------------
+
+  let coming = null;       // the newest sync answer, while its files come in
+  let failed = new Map();  // sha256 -> 'failed' | 'space': files of the wanted playlist that are given up
+  let wantedHash;          // the playlist hash `failed` and `again` belong to
+  const again = new Set(); // sha256 of files fetched a second time after a check that failed
+  let fetching = false;
+  let refused = false;     // the last download was a 403, and the sync it asked for has been made
+  const wanted = () => coming || shown;
+
+  // A pause between two pieces of work on the page's one thread. Near a loop point it lasts until
+  // the swap is made: that must not be late.
+  async function breath() {
+    do await sleep(armed ? 100 : 0); while (armed);
+  }
+
+  // The whole stored file through sha256.js, 1 MiB at a time. A piece that cannot be read is as
+  // wrong as one that reads wrong.
+  async function checks(item) {
+    try {
+      const hash = sha256.create();
+      for (const piece of await pieces(item)) {
+        for (let at = 0; at < piece.size; at += 1048576) {
+          hash.update(new Uint8Array(await piece.slice(at, at + 1048576).arrayBuffer()));
+          await breath();
+        }
+      }
+      return hash.digest() === item.sha256;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // One file: the pieces it lacks, then its check. 'ok'; 'failed' (the server will never give it, or
+  // it came out wrong twice); 'changed' (403: it is not in the playlist the server now serves);
+  // 'stop' (anything else: go on from the first missing piece after the next sync). An error of the
+  // store is thrown.
+  async function fetchFile(item) {
+    const lacks = missing(item, await store('readonly', (s) => s.getAllKeys(span(item.sha256))));
+    const all = ranges(item.size_bytes);
+    for (const i of lacks) {
+      const [a, b] = all[i];
+      // The page's own origin, never the manifest's url: in dev that names another origin, which the CSP refuses.
+      const got = await api('media/' + encodeURIComponent(item.filename), { headers: { Range: 'bytes=' + a + '-' + b } },
+        (res) => (res.status === 206 ? res.blob() : res.status), 600000).catch(() => 0);
+      if (got === 403) return 'changed';
+      if (got === 400 || got === 404 || got === 416) return 'failed';
+      if (!(got instanceof Blob) || got.size !== b - a + 1) return 'stop';
+      await store('readwrite', (s) => s.put(got, item.sha256 + ':' + i));
+    }
+    if (await checks(item)) {
+      await store('readwrite', (s) => s.put(true, item.sha256 + ':ok'));
+      return 'ok';
+    }
+    await store('readwrite', (s) => s.delete(span(item.sha256)));
+    if (again.has(item.sha256)) return 'failed';
+    again.add(item.sha256);
+    return fetchFile(item); // once more
+  }
+
+  // Fetches what the wanted playlist lacks, one file at a time in playlist order. Called after every
+  // sync that answered, so a download that stopped goes on then.
+  async function fetchAll() {
+    if (fetching) return;
+    fetching = true;
+    try {
+      for (let item; (item = nextFile(items(wanted()), ok, failed));) {
+        const book = failed; // a playlist that changes during the download starts a new one
+        // A piece that cannot be written (a full disk is the usual reason) fails the file for lack of space.
+        const end = await fetchFile(item).catch(() => 'space');
+        if (end === 'changed') {
+          // Not an error: ask what the playlist now is, at once, one time. When the first download
+          // after that is refused too, the regular sync is soon enough: a 403 never makes a loop.
+          if (!refused) {
+            refused = true;
+            sync();
+          }
+          break;
+        }
+        refused = false;
+        if (end === 'stop') break;
+        if (end === 'ok') ok.add(item.sha256); else book.set(item.sha256, end);
+        settle();
+      }
+    } finally {
+      fetching = false;
+    }
+  }
+
+  // Once every file of the playlist that is coming in is checked or failed, it takes the screen.
+  function settle() {
+    if (coming && verdict(shown, coming, ok, failed) !== 'wait') change();
+    else if (!on && !up) advance(-1, true); // idle: a file of the playlist on screen may just have come in
+  }
+
+  // The switch: the playlist that came in starts at its first item, and then every stored file it
+  // does not use is deleted. With nothing to play the page goes idle and keeps what it has stored.
+  // looper.manifest is written either way, so a restart in a schedule gap shows idle too.
+  function change() {
+    shown = coming;
+    coming = null;
+    unplayable = new Set();
+    try { localStorage.setItem('looper.manifest', JSON.stringify(shown)); } catch (e) { /* full: it plays on */ }
+    advance(-1, true);
+    if (hashOf(shown) === null) return;
+    store('readonly', (s) => s.getAllKeys()).then((keys) => {
+      const old = stale(keys, items(shown).concat(items(coming))); // a playlist that is already coming in keeps its files
+      old.forEach((key) => ok.delete(String(key).split(':')[0]));
+      return store('readwrite', (s) => { old.forEach((key) => s.delete(key)); });
+    }).catch(() => {});
+  }
+
+  // A fresh sync answer, its commands done.
+  function adopt(m) {
+    latest = m;
+    idleName.textContent = nameNow();
+    shotEvery = m.screenshot_interval_seconds || 60;
+    if (hashOf(m) !== wantedHash) { // a failed file stays failed until the playlist hash changes (or the page reloads)
+      wantedHash = hashOf(m);
+      failed = new Map();
+      again.clear();
+    }
+    coming = verdict(shown, m, ok, failed) === 'same' ? null : m;
+    settle();
+    fetchAll();
+  }
+
+  // ---- sync and commands -----------------------------------------------------------------------------
+
+  let syncing = false;  // never two at once
+  let syncAgain = false;
+  let refreshed = false;
+
+  // Leaves this page life: what was awaited never comes back.
+  function leave() {
+    location.reload();
+    return new Promise(() => {});
+  }
+
+  // A command of the console, answered in the Pi player's words (player/player/commands.py). The page
+  // reloads only once the console has the answer, so a command makes at most one reload: an answer
+  // that did not arrive leaves the command open, and the next sync hands it over again.
+  async function run(cmd) {
+    const answer = (result) => api('commands/' + cmd.id + '/result', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ result }) },
+      (res) => res.status === 200).catch(() => false);
+    if (cmd.command === 'force-sync') {
+      await answer('queued resync');
+      syncAgain = true;
+    } else if (cmd.command === 'restart-mpv') {
+      if (await answer('executing mpv restart')) await leave();
+    } else await answer('unknown command: ' + cmd.command);
+  }
+
+  async function sync() {
+    if (syncing) {
+      syncAgain = true;
+      return;
+    }
+    syncing = true;
+    try {
+      const c = on || up; // what is cued at the start counts as on screen: it will be, in a moment
+      const query = syncQuery(c && { index: c.index, filename: c.item.filename }, syncError(shown, wanted(), unplayable, failed), looper);
+      const got = await api('sync/' + encodeURIComponent(device.device_id) + '?' + query, null, (res) => res.json().then((body) => ({ status: res.status, body })));
+      if (got.status === 401 && got.body && got.body.detail === 'Invalid device token') {
+        // The device is gone from the console: back to the sign-in screen. What is stored stays;
+        // the next device's first switch deletes what it does not use.
+        localStorage.removeItem('looper.device');
+        localStorage.removeItem('looper.manifest');
+        await leave();
+      }
+      if (got.status !== 200) return; // any other failure plays on
+      for (const cmd of got.body.commands || []) await run(cmd);
+      if (!refreshed && navigator.serviceWorker) { // once per page life: see the message listener in play-sw.js
+        refreshed = true;
+        navigator.serviceWorker.ready.then((reg) => reg.active.postMessage('refresh')).catch(() => {});
+      }
+      adopt(got.body);
+    } catch (e) {
+      // no network, or an answer that is not the console's: it plays on
+    } finally {
+      syncing = false;
+      if (syncAgain) {
+        syncAgain = false;
+        sync();
+      }
+    }
+  }
+
+  // ---- the screenshot --------------------------------------------------------------------------------
+
+  let shotEvery = 60; // seconds: screenshot_interval_seconds of the last sync answer
+
+  // 960 wide, as tall as the picture's own shape makes it; 960 by 540 when idle.
+  function shoot() {
+    setTimeout(shoot, Math.max(15, shotEvery) * 1000);
+    const el = on && (on.picture ? img : on.s.v);
+    const w = el ? el.videoWidth || el.naturalWidth : 0, h = el ? el.videoHeight || el.naturalHeight : 0;
+    const canvas = Object.assign(document.createElement('canvas'), { width: 960, height: w && h ? Math.round(960 * h / w) : 540 });
+    const ctx = canvas.getContext('2d');
+    ctx.fillRect(0, 0, canvas.width, canvas.height); // black
+    if (w && h) ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+    else if (!on) {
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.font = '700 56px Silkscreen, monospace';
+      ctx.fillText('STANDING BY', 480, 270, 900);
+      ctx.font = '24px "Space Grotesk", sans-serif';
+      ctx.fillText(nameNow(), 480, 320, 900);
+    }
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const form = new FormData();
+      form.append('file', blob, 'screenshot.jpg'); // the browser writes the Content-Type, with its boundary
+      api('screenshots/' + encodeURIComponent(device.device_id), { method: 'POST', body: form }, (res) => res.status).catch(() => {});
+    }, 'image/jpeg', 0.8);
+  }
+
+  // ---- playing: a device is stored -------------------------------------------------------------------
+
+  function playing() {
+    stage.hidden = false;
+    idleName.textContent = nameNow();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    if (!looper) {
+      // One click gives sound, full screen and a screen that stays awake. Leaving full screen (Esc)
+      // brings the button back; the sound stays. After a reload with no click it plays silent.
+      const awake = () => {
+        if (navigator.wakeLock && document.visibilityState === 'visible') navigator.wakeLock.request('screen').catch(() => {});
+      };
+      startButton.hidden = false;
+      startButton.addEventListener('click', () => {
+        sound = true;
+        if (on && !on.picture) on.s.v.muted = false;
+        if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+        awake();
+        document.addEventListener('visibilitychange', awake); // the browser lets go of the lock whenever the page is hidden
+        startButton.hidden = true;
+      });
+      document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) startButton.hidden = false; });
+    }
+    // What is stored plays before any sync has answered; an item whose file is not stored is passed over.
+    store('readonly', (s) => s.getAllKeys()).then((keys) => {
+      keys.forEach((key) => { if (String(key).endsWith(':ok')) ok.add(String(key).slice(0, -3)); });
+    }).catch(() => {}).then(() => {
+      advance(-1, true);
+      sync();
+      setInterval(sync, 30000);
+    });
+    setTimeout(shoot, 60000);
+  }
+
+  if (device && device.device_id && device.token) playing(); else setup();
+})();

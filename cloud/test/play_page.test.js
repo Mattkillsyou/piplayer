@@ -1,0 +1,497 @@
+// The player page's own files (public/play.js, play-sw.js, play.css). play.js hands the functions
+// that decide things to the test when there is no document: the piece ranges of a file, what to
+// fetch next, when to switch playlists, what to delete, how long an item is shown, the text of
+// sync_error and the sync query. The service worker runs here whole, against stand-ins for its
+// globals. What the server does with a computer is in computers.test.js, the page's frame in
+// looper_pages.test.js.
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import "../public/play.js";
+import { BASE, Client, query, setupAdmin } from "./helpers.js";
+
+const play = globalThis.looperPlay;
+const PIECE = 16777216;
+const SHA = (c) => c.repeat(64);
+// A manifest as /api/sync answers it, as far as the page reads it.
+const item = (sha, extra = {}) => ({ position: 0, filename: `${sha[0]}.mp4`, sha256: sha, size_bytes: 1000, media_type: "video",
+  natural_duration_seconds: 8, effective_duration_seconds: null, url: `http://elsewhere.test/api/media/${sha[0]}.mp4`, ...extra });
+const manifest = (hash, items) => ({ device: { id: "front-k3x9", name: "Front" }, playlist: hash === null ? null : { id: 1, name: "P", hash, items }, commands: [] });
+const A = item(SHA("a")), B = item(SHA("b")), C = item(SHA("c"));
+// The seven paths the worker keeps (contracts B4).
+const KEPT = ["/play", "/static/play.css", "/static/play.js", "/static/sha256.js",
+  "/static/fonts/Silkscreen-Regular.woff2", "/static/fonts/Silkscreen-Bold.woff2", "/static/fonts/SpaceGrotesk-Variable.woff2"];
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("play.js: the pieces of a file", () => {
+  it("are 16777216 bytes each, the last one shorter, Math.ceil(size / 16777216) in all", () => {
+    expect(play.PIECE).toBe(PIECE);
+    expect(play.ranges(1)).toEqual([[0, 0]]);
+    expect(play.ranges(PIECE - 1)).toEqual([[0, PIECE - 2]]);
+    expect(play.ranges(PIECE)).toEqual([[0, PIECE - 1]]);
+    expect(play.ranges(PIECE + 1)).toEqual([[0, PIECE - 1], [PIECE, PIECE]]);
+    expect(play.ranges(40000000)).toEqual([[0, 16777215], [16777216, 33554431], [33554432, 39999999]]);
+    // the largest file the console takes (wrangler.toml PIPLAYER_MAX_UPLOAD_BYTES)
+    const big = play.ranges(5368709120);
+    expect(big.length).toBe(Math.ceil(5368709120 / PIECE));
+    expect(big[319]).toEqual([5351931904, 5368709119]);
+    for (const size of [1, PIECE, PIECE + 1, 40000000, 123456789]) {
+      const r = play.ranges(size);
+      expect(r.length, size).toBe(Math.ceil(size / PIECE));
+      r.forEach(([a, b], i) => expect([a, b], `${size} piece ${i}`).toEqual([i * PIECE, Math.min((i + 1) * PIECE, size) - 1]));
+    }
+  });
+
+  it("the ones still to fetch are those with no stored key, whatever else is stored", () => {
+    const big = item(SHA("a"), { size_bytes: 3 * PIECE + 5 }); // four pieces
+    expect(play.missing(big, [])).toEqual([0, 1, 2, 3]);
+    expect(play.missing(big, [`${big.sha256}:0`, `${big.sha256}:1`])).toEqual([2, 3]);
+    expect(play.missing(big, [`${big.sha256}:0`, `${big.sha256}:2`, `${big.sha256}:ok`])).toEqual([1, 3]); // a gap is fetched too
+    expect(play.missing(big, [0, 1, 2, 3].map((i) => `${big.sha256}:${i}`))).toEqual([]);
+    expect(play.missing(big, [`${SHA("b")}:0`, `${SHA("b")}:1`, `${SHA("b")}:2`, `${SHA("b")}:3`])).toEqual([0, 1, 2, 3]); // another file's
+    // piece 10 is not piece 1
+    const long = item(SHA("c"), { size_bytes: 11 * PIECE });
+    expect(play.missing(long, [`${long.sha256}:10`])).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+});
+
+describe("play.js: what to fetch next", () => {
+  it("is the first item in playlist order that is neither checked nor failed, once per sha256", () => {
+    const none = new Set();
+    expect(play.nextFile([A, B, C], none, new Map())).toBe(A);
+    expect(play.nextFile([A, B, C], new Set([A.sha256]), new Map())).toBe(B);
+    expect(play.nextFile([A, B, C], new Set([A.sha256]), new Map([[B.sha256, "download"]]))).toBe(C);
+    expect(play.nextFile([B, A, C], new Set([A.sha256]), new Map())).toBe(B); // the playlist's order, not the alphabet's
+    // the same file twice in a playlist is one download
+    expect(play.nextFile([A, { ...A, position: 1 }, B], new Set([A.sha256]), new Map())).toBe(B);
+    expect(play.nextFile([A, B], new Set([A.sha256, B.sha256]), new Map())).toBeNull();
+    expect(play.nextFile([A, B], new Set([A.sha256]), new Map([[B.sha256, "space"]]))).toBeNull();
+    expect(play.nextFile([], none, new Map())).toBeNull();
+  });
+});
+
+describe("play.js: when to switch playlists", () => {
+  const none = new Set(), noFail = new Map();
+  const P = manifest("sha256:p", [A]);
+
+  it("the same playlist hash changes nothing, whatever else the answer holds", () => {
+    expect(play.verdict(P, manifest("sha256:p", [A]), none, noFail)).toBe("same");
+    expect(play.verdict(P, { ...manifest("sha256:p", [A]), device: { id: "front-k3x9", name: "Renamed" } }, none, noFail)).toBe("same");
+    // nothing to play before, nothing to play now
+    expect(play.verdict(null, manifest(null), none, noFail)).toBe("same");
+    expect(play.verdict(manifest(null), manifest("sha256:e", []), none, noFail)).toBe("same");
+  });
+
+  it("an answer with no playlist or no items goes to idle at once", () => {
+    expect(play.verdict(P, manifest(null), none, noFail)).toBe("idle");
+    expect(play.verdict(P, manifest("sha256:e", []), none, noFail)).toBe("idle");
+  });
+
+  it("another playlist waits until every one of its items is checked or failed, then switches", () => {
+    const N = manifest("sha256:n", [A, B, C]);
+    expect(play.verdict(P, N, none, noFail)).toBe("wait");
+    expect(play.verdict(P, N, new Set([A.sha256, B.sha256]), noFail)).toBe("wait");
+    expect(play.verdict(P, N, new Set([A.sha256, B.sha256, C.sha256]), noFail)).toBe("switch");
+    expect(play.verdict(P, N, new Set([A.sha256]), new Map([[B.sha256, "download"], [C.sha256, "space"]]))).toBe("switch");
+    expect(play.verdict(P, N, none, new Map([[A.sha256, "download"], [B.sha256, "download"], [C.sha256, "download"]]))).toBe("switch");
+    // the first playlist of a new computer, and the one after a schedule gap
+    expect(play.verdict(null, N, none, noFail)).toBe("wait");
+    expect(play.verdict(manifest(null), N, new Set([A.sha256, B.sha256, C.sha256]), noFail)).toBe("switch");
+  });
+
+  it("hashOf is the playlist hash, or null with nothing to play", () => {
+    expect(play.hashOf(P)).toBe("sha256:p");
+    expect([null, undefined, {}, manifest(null), manifest("sha256:e", []), { playlist: {} }].map(play.hashOf)).toEqual([null, null, null, null, null, null]);
+  });
+});
+
+describe("play.js: what to delete after a switch", () => {
+  it("is every stored key whose sha256 is not an item of the playlist", () => {
+    const keys = [`${A.sha256}:0`, `${A.sha256}:1`, `${A.sha256}:ok`, `${B.sha256}:0`, `${B.sha256}:ok`, `${C.sha256}:0`];
+    expect(play.stale(keys, [B])).toEqual([`${A.sha256}:0`, `${A.sha256}:1`, `${A.sha256}:ok`, `${C.sha256}:0`]);
+    expect(play.stale(keys, [A, B, C])).toEqual([]);
+    expect(play.stale(keys, [])).toEqual(keys);
+    expect(play.stale([], [A])).toEqual([]);
+  });
+});
+
+describe("play.js: how an item is shown", () => {
+  const still = (extra) => play.showing(item(SHA("d"), { filename: "d.png", media_type: "image", natural_duration_seconds: null, ...extra }));
+  const gif = (extra) => play.showing(item(SHA("e"), { filename: "e.gif", ...extra }));
+  const clip = (extra) => play.showing(item(SHA("f"), extra));
+
+  it("a picture for its seconds, 10 when it has none", () => {
+    expect(still({ effective_duration_seconds: 7.5 })).toEqual({ picture: true, seconds: 7.5 });
+    expect(still({ effective_duration_seconds: null })).toEqual({ picture: true, seconds: 10 });
+  });
+
+  it("an animated GIF (a video whose name ends .gif) as a picture: its override, else its own length, else 10", () => {
+    expect(gif({ effective_duration_seconds: 20, natural_duration_seconds: 3 })).toEqual({ picture: true, seconds: 20 });
+    expect(gif({ effective_duration_seconds: null, natural_duration_seconds: 3 })).toEqual({ picture: true, seconds: 3 });
+    expect(gif({ effective_duration_seconds: null, natural_duration_seconds: null })).toEqual({ picture: true, seconds: 10 });
+    expect(gif({ filename: "LOUD.GIF", natural_duration_seconds: 2 })).toEqual({ picture: true, seconds: 2 });
+  });
+
+  it("any other video to its end, with its override as a cut-off", () => {
+    expect(clip({})).toEqual({ picture: false, seconds: null });
+    expect(clip({ effective_duration_seconds: 5 })).toEqual({ picture: false, seconds: 5 });
+    expect(clip({ filename: "gif.mp4" })).toEqual({ picture: false, seconds: null });
+  });
+});
+
+describe("play.js: the item after this one", () => {
+  const all = () => true;
+  it("goes round in array order, for ever", () => {
+    expect(play.nextIndex([A, B, C], -1, all)).toBe(0); // the start
+    expect(play.nextIndex([A, B, C], 0, all)).toBe(1);
+    expect(play.nextIndex([A, B, C], 2, all)).toBe(0);
+    expect(play.nextIndex([A], 0, all)).toBe(0); // one clip loops
+  });
+
+  it("passes over what cannot be played, and is -1 when nothing can", () => {
+    const not = (...bad) => (it) => !bad.includes(it);
+    expect(play.nextIndex([A, B, C], 0, not(B))).toBe(2);
+    expect(play.nextIndex([A, B, C], 2, not(A))).toBe(1);
+    expect(play.nextIndex([A, B, C], 1, not(A, C))).toBe(1); // the one that plays, again
+    expect(play.nextIndex([A, B, C], 1, not(A, B, C))).toBe(-1);
+    expect(play.nextIndex([], -1, all)).toBe(-1);
+  });
+});
+
+describe("play.js: sync_error", () => {
+  const P = manifest("sha256:p", [A, B, C]);
+  const none = new Set(), noFail = new Map();
+
+  it("is empty with nothing to say", () => {
+    expect(play.syncError(P, P, none, noFail)).toBe("");
+    expect(play.syncError(null, null, none, noFail)).toBe("");
+  });
+
+  it("names the files that will not play and the files that will not download", () => {
+    expect(play.syncError(P, P, new Set([B.sha256]), noFail)).toBe("cannot play: b.mp4");
+    expect(play.syncError(P, P, new Set([A.sha256, C.sha256]), noFail)).toBe("cannot play: a.mp4, c.mp4");
+    expect(play.syncError(P, P, none, new Map([[C.sha256, "download"]]))).toBe("cannot download: c.mp4");
+    expect(play.syncError(P, P, new Set([A.sha256]), new Map([[B.sha256, "download"], [C.sha256, "download"]])))
+      .toBe("cannot play: a.mp4; cannot download: b.mp4, c.mp4");
+  });
+
+  it("puts the Pi's words about space first, because the console keeps the first 200 characters", () => {
+    expect(play.syncError(P, P, none, new Map([[B.sha256, "space"]]))).toBe("no space left on device; cannot download: b.mp4");
+    expect(play.syncError(P, P, new Set([A.sha256]), new Map([[B.sha256, "download"], [C.sha256, "space"]])))
+      .toBe("no space left on device; cannot play: a.mp4; cannot download: b.mp4, c.mp4");
+  });
+
+  it("reads what plays from the playlist on screen and what downloads from the one coming in, each name once", () => {
+    const N = manifest("sha256:n", [C, { ...C, position: 1 }]);
+    expect(play.syncError(P, N, new Set([A.sha256]), new Map([[C.sha256, "download"]]))).toBe("cannot play: a.mp4; cannot download: c.mp4");
+    // a file that is no longer in either playlist is not named
+    expect(play.syncError(N, N, new Set([A.sha256]), new Map([[B.sha256, "download"]]))).toBe("");
+  });
+});
+
+describe("play.js: the sync query", () => {
+  const params = (q) => Object.fromEntries(new URLSearchParams(q));
+
+  it("playing in the Windows app and in the Mac app", () => {
+    expect(params(play.syncQuery({ index: 2, filename: "c.mp4" }, "", { platform: "win32", version: "1.0.0" }))).toEqual({
+      player_status: "playing", current_position: "2", current_filename: "c.mp4", player_version: "1.0.0", sync_error: "", pi_model: "Windows app" });
+    expect(params(play.syncQuery({ index: 0, filename: "a.mp4" }, "cannot play: b.mp4", { platform: "darwin", version: "1.2.3" }))).toEqual({
+      player_status: "playing", current_position: "0", current_filename: "a.mp4", player_version: "1.2.3", sync_error: "cannot play: b.mp4", pi_model: "Mac app" });
+  });
+
+  it("idle leaves current_position and current_filename out (an empty position is a 400), and still sends sync_error", () => {
+    const q = play.syncQuery(null, "cannot play: a.mp4", undefined);
+    expect(params(q)).toEqual({ player_status: "idle", player_version: "1.0.0", sync_error: "cannot play: a.mp4", pi_model: "Browser" });
+    expect(q).not.toMatch(/current_/);
+  });
+
+  it("in a browser the version is 1.0.0 and the model Browser; nothing else is ever sent", () => {
+    const q = play.syncQuery({ index: 1, filename: "b.mp4" }, "", undefined);
+    expect(params(q)).toEqual({ player_status: "playing", current_position: "1", current_filename: "b.mp4", player_version: "1.0.0", sync_error: "", pi_model: "Browser" });
+    expect(q).not.toMatch(/camera_supported|decode_mode|v1\.0\.0/);
+  });
+});
+
+// The worker run as a browser runs it: its listeners caught, and caches, fetch and self stood in for.
+// `net` answers the worker's fetches; `kept` is the cache "looper-v1" (path -> Response).
+async function worker(net, cacheNames = ["looper-v1"]) {
+  const on = {}, kept = new Map(), asked = [], deleted = [];
+  const cache = {
+    // all or nothing, as the real one
+    addAll: vi.fn(async (paths) => {
+      const got = await Promise.all(paths.map((p) => net(p)));
+      if (got.some((res) => !res.ok)) throw new TypeError("addAll: a request failed");
+      paths.forEach((p, i) => kept.set(p, got[i]));
+    }),
+    put: vi.fn(async (path, res) => { kept.set(path, res); }),
+    match: vi.fn(async (path) => kept.get(path) && kept.get(path).clone()), // a copy each time, as the real one
+  };
+  vi.stubGlobal("caches", {
+    open: vi.fn(async (name) => { expect(name).toBe("looper-v1"); return cache; }),
+    keys: async () => cacheNames,
+    delete: async (name) => { deleted.push(name); return true; },
+  });
+  vi.stubGlobal("fetch", vi.fn((request) => { asked.push(new URL(request.url).pathname); return net(request); }));
+  const self = { addEventListener: (type, fn) => { on[type] = fn; }, skipWaiting: vi.fn(async () => {}), clients: { claim: vi.fn(async () => {}) },
+    location: new URL("https://projection5000.com/play-sw.js") };
+  vi.stubGlobal("self", self);
+  vi.resetModules();
+  await import("../public/play-sw.js");
+  // One fetch event: what the worker answered with (undefined when it left the request alone).
+  const ask = (path, init) => {
+    let answer;
+    on.fetch({ request: new Request(new URL(path, "https://projection5000.com"), init), respondWith: (p) => { answer = Promise.resolve(p); } });
+    return answer;
+  };
+  // An event with waitUntil: resolves when what the worker asked to wait for is over.
+  const run = async (type, data) => {
+    const waits = [];
+    on[type]({ data, waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    return waits.length;
+  };
+  return { on, self, cache, kept, asked, deleted, ask, run };
+}
+const page = (text, status = 200) => new Response(text, { status });
+
+describe("play-sw.js", () => {
+  it("install stores exactly the seven paths, then takes over without waiting", async () => {
+    const w = await worker(async () => page("x"));
+    expect(Object.keys(w.on).sort()).toEqual(["activate", "fetch", "install", "message"]);
+    expect(await w.run("install")).toBe(1);
+    expect(w.cache.addAll).toHaveBeenCalledTimes(1);
+    expect(w.cache.addAll.mock.calls[0][0]).toEqual(KEPT);
+    expect([...w.kept.keys()]).toEqual(KEPT);
+    expect(w.self.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it("install fails when a path cannot be stored, so a half-filled worker never takes over", async () => {
+    const w = await worker(async (p) => page("x", p === "/static/play.js" ? 404 : 200));
+    await expect(w.run("install")).rejects.toThrow();
+    expect(w.cache.addAll).toHaveBeenCalledTimes(1);
+    expect(w.self.skipWaiting).not.toHaveBeenCalled();
+  });
+
+  it("activate claims the open pages and deletes every other cache", async () => {
+    const w = await worker(async () => page("x"), ["looper-v0", "looper-v1", "something-else"]);
+    expect(await w.run("activate")).toBe(1);
+    expect(w.self.clients.claim).toHaveBeenCalledTimes(1);
+    expect(w.deleted.sort()).toEqual(["looper-v0", "something-else"]);
+  });
+
+  it("answers GET for its seven paths and leaves every other request alone", async () => {
+    const w = await worker(async () => page("fresh"));
+    for (const p of KEPT) expect(await (await w.ask(p)).text(), p).toBe("fresh");
+    expect(await (await w.ask("/play?elsewhere=1")).text()).toBe("fresh"); // the path decides, not the query
+    const alone = ["/playlists", "/playlists/3", "/play/register", "/play-sw.js", "/player", "/static/style.css", "/static/app.js",
+      "/static/fonts/IBMPlexMono-Regular.woff2", "/api/sync/front-k3x9", "/api/media/a.mp4", "/login", "/"];
+    for (const p of alone) expect(w.ask(p), p).toBeUndefined();
+    for (const method of ["POST", "HEAD"]) expect(w.ask("/play", { method }), method).toBeUndefined();
+    expect(w.ask("https://elsewhere.example/play")).toBeUndefined(); // another origin's /play is not the page
+    expect(w.asked).toEqual([...KEPT, "/play"]);
+  });
+
+  it("a 200 from the network is stored under its path and returned", async () => {
+    const w = await worker(async () => page("fresh"));
+    w.kept.set("/static/play.js", page("old"));
+    expect(await (await w.ask("/static/play.js?v=2")).text()).toBe("fresh");
+    expect(w.cache.put).toHaveBeenCalledTimes(1);
+    expect(w.cache.put.mock.calls[0][0]).toBe("/static/play.js");
+    expect(await w.kept.get("/static/play.js").text()).toBe("fresh");
+  });
+
+  it("a failure or another status gives the stored copy, and stores nothing", async () => {
+    for (const net of [async () => { throw new TypeError("offline"); }, async () => page("broken", 500), async () => page("gone", 404), async () => Response.redirect("https://projection5000.com/setup", 303)]) {
+      const w = await worker(net);
+      w.kept.set("/play", page("stored"));
+      expect(await (await w.ask("/play")).text()).toBe("stored");
+      expect(w.cache.put).not.toHaveBeenCalled();
+    }
+  });
+
+  it("with nothing stored the network's own answer goes through, a failure too", async () => {
+    const w = await worker(async () => page("broken", 500));
+    const res = await w.ask("/play");
+    expect([res.status, await res.text()]).toEqual([500, "broken"]);
+    const off = await worker(async () => { throw new TypeError("offline"); });
+    await expect(off.ask("/play")).rejects.toThrow("offline");
+  });
+
+  it("after 3 seconds without an answer the stored copy is returned, and the late answer is not stored", async () => {
+    vi.useFakeTimers();
+    let arrive;
+    const w = await worker(() => new Promise((done) => { arrive = done; }));
+    w.kept.set("/play", page("stored"));
+    let got = null;
+    w.ask("/play").then((res) => { got = res; });
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(got).toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await got.text()).toBe("stored");
+    arrive(page("late"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(w.cache.put).not.toHaveBeenCalled();
+    expect(await w.kept.get("/play").text()).toBe("stored");
+  });
+
+  it("after 3 seconds with nothing stored it goes on waiting for the network", async () => {
+    vi.useFakeTimers();
+    let arrive;
+    const w = await worker(() => new Promise((done) => { arrive = done; }));
+    let got = null;
+    w.ask("/static/play.css").then((res) => { got = res; });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(got).toBeNull();
+    arrive(page("late"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await got.text()).toBe("late");
+  });
+
+  it("the message 'refresh' stores the seven again; when that fails the cache stays as it was", async () => {
+    let up = true;
+    const w = await worker(async () => (up ? page("new") : page("down", 502)));
+    for (const p of KEPT) w.kept.set(p, page("old"));
+    expect(await w.run("message", "refresh")).toBe(1);
+    expect(w.cache.addAll.mock.calls[0][0]).toEqual(KEPT);
+    expect(await w.kept.get("/static/play.js").text()).toBe("new");
+    up = false;
+    for (const p of KEPT) w.kept.set(p, page("kept"));
+    expect(await w.run("message", "refresh")).toBe(1); // does not throw
+    expect(await w.kept.get("/static/play.js").text()).toBe("kept");
+    // any other message is not for it
+    expect(await w.run("message", "something")).toBe(0);
+    expect(await w.run("message", { refresh: true })).toBe(0);
+    expect(w.cache.addAll).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the page's files as the server sends them", () => {
+  const anon = (path, headers = {}) => SELF.fetch(BASE + path, { headers, redirect: "manual" });
+  const text = async (path) => (await anon(path)).text();
+  // A computer registered the way the page does it: a session of its own (the 200 ends it), with
+  // the token GET /play puts in the meta tag.
+  async function computer(name) {
+    const c = new Client();
+    expect((await c.login("admin", "test1234")).status).toBe(303);
+    const res = await c.postJson("/play/register", { name }, { "X-CSRF-Token": await c.csrf("/play"), accept: "application/json" });
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+  const sync = (d, q) => anon(`/api/sync/${d.device_id}?${q}`, { authorization: `Bearer ${d.token}` });
+  const row = async (d) => (await query(
+    "SELECT kind, player_status, current_position, current_filename, player_version, pi_model, last_error, camera_supported FROM devices WHERE device_id = ?", d.device_id))[0];
+
+  beforeAll(async () => {
+    await setupAdmin("admin", "test1234");
+  });
+
+  it("GET /play-sw.js answers the worker, never cached blind; play.js and play.css are static files", async () => {
+    const sw = await anon("/play-sw.js");
+    expect(sw.status).toBe(200);
+    expect(sw.headers.get("cache-control")).toBe("no-cache");
+    expect(sw.headers.get("content-type")).toMatch(/javascript/);
+    for (const [path, type] of [["/static/play.js", /javascript/], ["/static/play.css", /text\/css/]]) {
+      const res = await anon(path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-type"), path).toMatch(type);
+      await res.arrayBuffer();
+    }
+  });
+
+  it("every path the worker keeps answers 200 (one miss and its install stores nothing), and they are all the page loads", async () => {
+    for (const path of KEPT) {
+      const res = await anon(path);
+      expect(res.status, path).toBe(200);
+      await res.arrayBuffer();
+    }
+    // what the frame and the style sheet ask for is in the list
+    const frame = await text("/play");
+    const asks = [...frame.matchAll(/(?:href|src)="(\/static\/[^"]+)"/g)].map((m) => m[1]);
+    const fonts = [...(await text("/static/play.css")).matchAll(/url\("?([^")]+)"?\)/g)].map((m) => m[1]);
+    expect(asks.sort()).toEqual(["/static/play.css", "/static/play.js", "/static/sha256.js"]);
+    expect(fonts.sort()).toEqual(KEPT.filter((p) => p.includes("/fonts/")).sort());
+  });
+
+  it("the three files keep to what Chrome 102 runs, write a name as text only, and hold no dash", async () => {
+    const js = `${await text("/static/play.js")}\n${await text("/play-sw.js")}`;
+    const css = await text("/static/play.css");
+    expect(js).not.toMatch(/AbortSignal\.(timeout|any)|\.toSorted\(|\.toReversed\(|\.toSpliced\(|\.with\(|Object\.groupBy|Map\.groupBy|Promise\.withResolvers|Array\.fromAsync|URL\.canParse|structuredClone\(.*transfer/);
+    expect(js).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function/);
+    expect(css).not.toMatch(/:has\(|\d[dsl]v[hw]\b|color-mix\(|@container|@layer|&\s*[.:#>[]/);
+    expect(css).toContain("[hidden] { display: none !important; }");
+    expect(css).toMatch(/#play-stage \{[^}]*cursor: none;/);
+    for (const [name, body] of [["play.js and play-sw.js", js], ["play.css", css]]) expect(body, name).not.toMatch(/—|\s–\s/);
+  });
+
+  it("the sync query is one the device API takes, and the card gets its status, file, version and model from it", async () => {
+    const d = await computer("Front window");
+    expect(d.device_id).toMatch(/^front-window-[a-z0-9]{4}$/);
+    let res = await sync(d, play.syncQuery({ index: 2, filename: "c.mp4" }, "cannot play: b.mp4", { platform: "win32", version: "1.0.0" }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    // what the page reads of the answer
+    expect(body.device).toEqual({ id: d.device_id, name: "Front window" });
+    expect(Array.isArray(body.commands)).toBe(true);
+    expect(typeof body.screenshot_interval_seconds).toBe("number");
+    expect(body.tunnel).toBeNull();
+    expect(await row(d)).toEqual({ kind: "computer", player_status: "playing", current_position: 2, current_filename: "c.mp4",
+      player_version: "1.0.0", pi_model: "Windows app", last_error: "cannot play: b.mp4", camera_supported: 0 });
+
+    res = await sync(d, play.syncQuery(null, "", undefined));
+    expect(res.status).toBe(200);
+    expect(await row(d)).toEqual({ kind: "computer", player_status: "idle", current_position: null, current_filename: null,
+      player_version: "1.0.0", pi_model: "Browser", last_error: null, camera_supported: 0 });
+    // what the page must never send: an empty position
+    expect((await sync(d, "player_status=idle&current_position=")).status).toBe(400);
+  });
+
+  it("each piece range of a stored file answers 206 with exactly the bytes asked for, and the manifest names what the page needs", async () => {
+    const d = await computer("Back room");
+    const size = PIECE + 10;
+    const bytes = new Uint8Array(size);
+    bytes.set([1, 2, 3], 0);
+    bytes.set([4, 5, 6, 7], PIECE - 2); // across the piece boundary
+    bytes.set([8, 9], size - 2);
+    await env.MEDIA.put("media/0123456789abcdef_big.mp4", bytes, { httpMetadata: { contentType: "video/mp4" } });
+    const owner = (await query("SELECT id FROM users WHERE username = 'admin'"))[0].id;
+    const ins = async (sql, ...p) => (await env.DB.prepare(sql).bind(...p).run()).meta.last_row_id;
+    const mediaId = await ins("INSERT INTO media (filename, original_name, media_type, size_bytes, duration_seconds, sha256, owner_id) VALUES ('0123456789abcdef_big.mp4', 'big.mp4', 'video', ?, 12.5, ?, ?)", size, SHA("9"), owner);
+    const playlistId = await ins("INSERT INTO playlists (owner_id, name, legacy_name) VALUES (?, 'big', 'big-legacy')", owner);
+    await ins("INSERT INTO playlist_items (playlist_id, media_id, position, duration_override_seconds) VALUES (?, ?, 0, 5)", playlistId, mediaId);
+    await query("UPDATE devices SET playlist_id = ? WHERE device_id = ?", playlistId, d.device_id);
+
+    const m = await (await sync(d, play.syncQuery(null, "", undefined))).json();
+    expect(m.playlist.hash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(m.playlist.items).toEqual([{ position: 0, filename: "0123456789abcdef_big.mp4", sha256: SHA("9"), size_bytes: size, media_type: "video",
+      natural_duration_seconds: 12.5, effective_duration_seconds: 5, url: `${BASE}/api/media/0123456789abcdef_big.mp4` }]);
+    expect(play.showing(m.playlist.items[0])).toEqual({ picture: false, seconds: 5 });
+
+    const ranges = play.ranges(m.playlist.items[0].size_bytes);
+    expect(ranges).toEqual([[0, PIECE - 1], [PIECE, PIECE + 9]]);
+    const got = [];
+    for (const [a, b] of ranges) {
+      const res = await anon(`/api/media/${encodeURIComponent(m.playlist.items[0].filename)}`, { authorization: `Bearer ${d.token}`, range: `bytes=${a}-${b}` });
+      expect(res.status).toBe(206);
+      expect(res.headers.get("content-range")).toBe(`bytes ${a}-${b}/${size}`);
+      const part = new Uint8Array(await res.arrayBuffer());
+      expect(part.length).toBe(b - a + 1);
+      got.push(part);
+    }
+    expect([...got[0].subarray(0, 3)]).toEqual([1, 2, 3]);
+    expect([...got[0].subarray(PIECE - 2)]).toEqual([4, 5]);
+    expect([...got[1].subarray(0, 2)]).toEqual([6, 7]);
+    expect([...got[1].subarray(8)]).toEqual([8, 9]);
+    // a file that left the playlist is a 403, which the page reads as "the playlist changed"
+    await query("DELETE FROM playlist_items WHERE playlist_id = ?", playlistId);
+    const gone = await anon("/api/media/0123456789abcdef_big.mp4", { authorization: `Bearer ${d.token}`, range: "bytes=0-9" });
+    expect([gone.status, (await gone.json()).detail]).toEqual([403, "file is not in this device's playlist"]);
+    // and a deleted computer's sync is the 401 the page takes as its end
+    await query("DELETE FROM devices WHERE device_id = ?", d.device_id);
+    const dead = await sync(d, play.syncQuery(null, "", undefined));
+    expect([dead.status, (await dead.json()).detail]).toEqual([401, "Invalid device token"]);
+  });
+});

@@ -1,0 +1,65 @@
+/* The player page (src/pages/play.js sends the frame, public/play.js does the rest): the setup
+   screen in the projection5000 look, and the stage a looper plays on. The tokens, the fonts and
+   the masthead are public/download.html's, copied because the site's CSP lets no page but that
+   one carry a <style> block. Kept within what Chrome 102 reads. */
+@font-face { font-family: "Silkscreen"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("/static/fonts/Silkscreen-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Silkscreen"; font-style: normal; font-weight: 700; font-display: swap;
+  src: url("/static/fonts/Silkscreen-Bold.woff2") format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 300 700; font-display: swap;
+  src: url("/static/fonts/SpaceGrotesk-Variable.woff2") format("woff2"); }
+:root {
+  --ground: #000000; --field: #0A0A0A; --phosphor: #FFFFFF; --ink: #E6E6E6; --body: #C9C9C9; --rule-strong: #727272;
+  --display: "Silkscreen", "Press Start 2P", monospace;
+  --sans: "Space Grotesk", "Helvetica Neue", Arial, sans-serif;
+  color-scheme: dark;
+}
+/* The rules below give elements a display of their own, which would beat the attribute. */
+[hidden] { display: none !important; }
+html, body { margin: 0; }
+body { background: var(--ground); color: var(--body); font-family: var(--sans); font-size: 17px; line-height: 1.55;
+       padding: 40px 16px 64px; box-sizing: border-box; }
+.page { max-width: 880px; margin: 0 auto; }
+:focus-visible { outline: 2px solid var(--phosphor); outline-offset: 3px; }
+
+.masthead { display: flex; align-items: center; gap: 20px; margin-bottom: 32px; }
+.masthead svg { width: 64px; height: 64px; flex: none; }
+.eyebrow { font-family: var(--display); font-size: 15px; color: var(--ink); letter-spacing: 0.02em; }
+.wordmark { font-family: var(--display); font-weight: 700; font-size: 30px; color: var(--phosphor); line-height: 1.15; }
+@media (max-width: 720px) { .wordmark { font-size: 24px; } }
+@media (max-width: 480px) { .wordmark { font-size: 17px; } .masthead svg { width: 48px; height: 48px; } .masthead { gap: 14px; } }
+
+.btn { display: flex; align-items: center; justify-content: center; box-sizing: border-box; min-height: 64px; margin: 0;
+       font-family: var(--sans); font-weight: 600; font-size: 18px; letter-spacing: 0.01em; line-height: 1.25;
+       color: var(--ground); background: var(--phosphor); padding: 14px 20px; text-align: center; text-decoration: none;
+       border: 1px solid var(--phosphor); border-radius: 0; white-space: nowrap; cursor: pointer; }
+@media (max-width: 480px) { .btn { font-size: 16px; } }
+.btn:hover { background: var(--ink); border-color: var(--ink); }
+
+/* The setup screen: Sign in, or the name of this computer. One column of the home page's two. */
+#play-signin, #play-form { max-width: 434px; }
+#play-form { display: flex; flex-direction: column; }
+#play-form label { font-family: var(--display); font-size: 15px; color: var(--ink); letter-spacing: 0.02em; }
+#play-name { box-sizing: border-box; height: 56px; margin: 6px 0 12px; padding: 0 14px; font: inherit; color: var(--phosphor);
+             background: var(--field); border: 1px solid var(--rule-strong); border-radius: 0; }
+#play-error { margin: 20px 0 0; color: var(--phosphor); }
+
+/* The stage: the whole window, black, no pointer. Two videos and a picture lie on top of each
+   other, each filling it with black around its own shape; they are always laid out, and the one
+   on screen is on top (play.js, the loop point). A video is never hidden: one that is has to be
+   laid out and painted again when its moment comes. */
+#play-stage { position: fixed; top: 0; left: 0; width: 100%; height: 100%; overflow: hidden; background: #000; cursor: none; }
+#play-stage video, #play-stage img, #play-idle { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #000; }
+#play-stage img { object-fit: contain; }
+#play-stage .on { z-index: 1; }
+
+/* Nothing to play: STANDING BY and the computer's name. */
+#play-idle { z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+             box-sizing: border-box; padding: 16px; text-align: center; }
+#play-idle div { font-family: var(--display); font-weight: 700; font-size: 6vw; line-height: 1.15; color: var(--phosphor); }
+#play-idle p { margin: 2vw 0 0; max-width: 100%; font-size: 2.4vw; color: var(--body); overflow-wrap: anywhere; }
+
+/* A plain browser needs one click for sound and full screen. While the button is shown the pointer
+   stays, so that it can be found: the button comes first in the stage, the rest follows it. */
+#play-start { position: absolute; z-index: 3; left: 50%; bottom: 12%; min-width: 240px; transform: translateX(-50%); }
+#play-start:not([hidden]) ~ * { cursor: auto; }
