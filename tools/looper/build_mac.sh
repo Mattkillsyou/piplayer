@@ -18,6 +18,7 @@ dmg="dist/Projection5000-Looper-mac-$arch.dmg"
 
 [ -d node_modules ] || npm ci
 npm test
+rm -rf dist  # an earlier build's app must not end up in this disk image
 
 # The panel's fonts are the console's: copied in for the build, never committed twice.
 mkdir -p fonts
@@ -26,7 +27,6 @@ for font in Silkscreen-Regular Silkscreen-Bold SpaceGrotesk-Variable; do
 done
 
 # The app icon: icon.png (the flasher's 256 px render) resized by sips into an iconset, then iconutil.
-rm -rf dist
 iconset=dist/icon.iconset
 mkdir -p "$iconset"
 for size in 16 32 64 128 256; do
