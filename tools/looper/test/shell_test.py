@@ -21,7 +21,8 @@ What it shows, each as a line "ok" or "FAIL":
   - a Blob address plays with its sound on and no click, a data: picture loads, a service worker takes the page
   - the page is loaded again after its process dies, and after it stops answering
   - window.close() from the site's page does not end the app: the window and the page come back
-  - a second start leaves the one instance; Quit in the panel and Alt+F4 end the app with exit code 0
+  - a second start leaves the one instance; Quit in the panel and Alt+F4 end the app with exit code 0, also
+    while the page refuses to be left (beforeunload)
   - a packaged app: its first start turns Start at login on, the panel turns it off, the next start leaves it off
 """
 import ctypes
@@ -222,6 +223,16 @@ def main():
     def start():
         return subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
 
+    def kill(app):
+        subprocess.run(["taskkill", "/PID", str(app.pid), "/T", "/F"], capture_output=True)
+
+    def ended(app):
+        """The app's exit code, or None when it is still running after 10 seconds."""
+        try:
+            return app.wait(10)
+        except subprocess.TimeoutExpired:
+            return None
+
     def panel_of(app):
         """The panel's rectangle while it is open: the app's window that is not the kiosk window."""
         rects = [r for _, r in windows(app.pid) if r != screen]
@@ -308,7 +319,9 @@ def main():
         print(f"      (back {time.monotonic() - began:.0f} s after it hung)")
         check("nothing at all was requested from the other origin", elsewhere == [], str(elsewhere))
 
-        # ---- the panel over the page ----
+        # ---- the panel over the page, which from here on refuses to be left ----
+        site["next"] = b"veto"
+        vetoed = next_report(10)
         press(app.pid, VK_ESCAPE)
         rect = wait(lambda: panel_of(app), 5)
         time.sleep(1.5)
@@ -328,11 +341,10 @@ def main():
                 press(app.pid, VK_TAB)
         shows("9-panel-quit-focused")
         press(app.pid, VK_SPACE)
-        try:
-            code = app.wait(10)
-        except subprocess.TimeoutExpired:
-            code = None
-        check("Quit in the panel ends the app with exit code 0", code == 0, str(code))
+        code = ended(app)
+        check("Quit in the panel ends the app with exit code 0, though the page refuses to be left", bool(vetoed) and code == 0,
+              f"veto set: {bool(vetoed)}, exit code {code}")
+        kill(app)   # had it not ended, the next start would find it running and leave
 
         # ---- a later start ----
         app = start()
@@ -345,14 +357,14 @@ def main():
         check("window.close() from the site's page does not end the app: the window and the page are back",
               bool(again) and app.poll() is None and [r for _, r in windows(app.pid)] == [screen],
               f"page back: {bool(again)}, exit code {app.poll()}, windows {windows(app.pid)}")
+        site["next"] = b"veto"
+        vetoed = next_report(10)
         pressed = press(app.pid, VK_MENU, VK_F4)
-        try:
-            code = app.wait(10)
-        except subprocess.TimeoutExpired:
-            code = None
-        check("Alt+F4 ends the app with exit code 0", pressed and code == 0, f"Alt+F4 pressed: {pressed}, exit code {code}")
+        code = ended(app)
+        check("Alt+F4 ends the app with exit code 0, though the page refuses to be left", bool(vetoed) and pressed and code == 0,
+              f"veto set: {bool(vetoed)}, Alt+F4 pressed: {pressed}, exit code {code}")
     finally:
-        subprocess.run(["taskkill", "/PID", str(app.pid), "/T", "/F"], capture_output=True)
+        kill(app)
         if packaged and (login_entry() or "").strip('"').lower() == str(exe).lower():
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.DeleteValue(key, APP_ID)

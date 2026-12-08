@@ -142,6 +142,9 @@ function togglePanel() {
 app.on('web-contents-created', (event, contents) => {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('will-navigate', (e, url) => { if (!allowed(url)) e.preventDefault(); });
+  // A page may refuse to be left (the console's upload page does while an upload is busy). It is not asked:
+  // Alt+F4, Cmd+Q and the panel's Quit always go through.
+  contents.on('will-prevent-unload', (e) => e.preventDefault());
   contents.on('before-input-event', (e, input) => {
     if (SMOKE || input.type !== 'keyDown' || input.key !== 'Escape' || input.isAutoRepeat) return;
     e.preventDefault();

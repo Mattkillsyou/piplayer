@@ -72,6 +72,11 @@
     if (next === 'reload') location.reload();
     if (next === 'redirect') location.href = '/redirect?to=navigation';
     if (next === 'close') window.close(); // the site's page may not end the app
+    if (next === 'veto') {
+      // a page that refuses to be left, as the console's upload page does while an upload is busy
+      window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'stay'; return 'stay'; };
+      await report({ veto: true });
+    }
     if (next === 'hang') {
       await report({ hanging: true });
       for (;;); // the page stops answering
