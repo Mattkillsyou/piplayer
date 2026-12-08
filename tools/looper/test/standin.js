@@ -71,6 +71,7 @@
     const next = await (await fetch('/next')).text();
     if (next === 'reload') location.reload();
     if (next === 'redirect') location.href = '/redirect?to=navigation';
+    if (next === 'close') window.close(); // the site's page may not end the app
     if (next === 'hang') {
       await report({ hanging: true });
       for (;;); // the page stops answering

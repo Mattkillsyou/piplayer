@@ -20,6 +20,7 @@ What it shows, each as a line "ok" or "FAIL":
   - permissions are refused, except kept storage
   - a Blob address plays with its sound on and no click, a data: picture loads, a service worker takes the page
   - the page is loaded again after its process dies, and after it stops answering
+  - window.close() from the site's page does not end the app: the window and the page come back
   - a second start leaves the one instance; Quit in the panel and Alt+F4 end the app with exit code 0
   - a packaged app: its first start turns Start at login on, the panel turns it off, the next start leaves it off
 """
@@ -339,12 +340,17 @@ def main():
         if packaged:
             check("a later start leaves Start at login off", login_entry() is None and (hello.get("state") or {}).get("openAtLogin") is False)
         check("the page loads at the next start", "looper" in hello)
-        press(app.pid, VK_MENU, VK_F4)
+        site["next"] = b"close"
+        again = next_report(20)
+        check("window.close() from the site's page does not end the app: the window and the page are back",
+              bool(again) and app.poll() is None and [r for _, r in windows(app.pid)] == [screen],
+              f"page back: {bool(again)}, exit code {app.poll()}, windows {windows(app.pid)}")
+        pressed = press(app.pid, VK_MENU, VK_F4)
         try:
             code = app.wait(10)
         except subprocess.TimeoutExpired:
             code = None
-        check("Alt+F4 ends the app with exit code 0", code == 0, str(code))
+        check("Alt+F4 ends the app with exit code 0", pressed and code == 0, f"Alt+F4 pressed: {pressed}, exit code {code}")
     finally:
         subprocess.run(["taskkill", "/PID", str(app.pid), "/T", "/F"], capture_output=True)
         if packaged and (login_entry() or "").strip('"').lower() == str(exe).lower():

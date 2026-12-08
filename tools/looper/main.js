@@ -174,32 +174,44 @@ function retryLater() {
   retry = setTimeout(load, 10000);
 }
 
+// The kiosk window, with the page. Alt+F4, Cmd+Q and the panel's Quit all raise 'close' or 'before-quit'
+// before the window is gone. When it goes with neither, nobody asked for the end: the site's page closed its
+// own window (window.close()), and with its last window gone Electron would end the app. So it is opened again.
+let ending = false;
+app.on('before-quit', () => { ending = true; });
+
+function open() {
+  win = new BrowserWindow({
+    ...target().bounds, frame: false, backgroundColor: '#000', kiosk: !MAC, simpleFullscreen: MAC,
+    webPreferences: webPreferences(),
+  });
+  if (MAC) app.focus({ steal: true }); // launchd starts the app at login without making it the active one
+  win.on('close', () => { ending = true; });
+  win.on('closed', () => { if (!ending) open(); });
+  // While the page will not load the window stays black, and the app tries again every 10 seconds.
+  win.webContents.on('did-fail-load', (e, code, description, url, isMainFrame) => { if (isMainFrame) retryLater(); });
+  win.webContents.on('render-process-gone', load);
+  load();
+}
+
 function start() {
   try { settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) || {}; } catch (e) {}
   if (!MAC) app.setAppUserModelId(lib.APP_ID); // names the Start at login entry, which installer.iss removes by this name
   if (firstStart()) return;
   guard();
   powerSaveBlocker.start('prevent-display-sleep');
-
-  win = new BrowserWindow({
-    ...target().bounds, frame: false, backgroundColor: '#000', kiosk: !MAC, simpleFullscreen: MAC,
-    webPreferences: webPreferences(),
-  });
-  if (MAC) app.focus({ steal: true }); // launchd starts the app at login without making it the active one
+  open();
   // From here on an error in this file is written out and passed over: the dialog Electron would show for
   // it would cover the picture.
   process.on('uncaughtException', (e) => console.error(e));
 
-  const contents = win.webContents;
-  // While the page will not load the window stays black, and the app tries again every 10 seconds.
-  contents.on('did-fail-load', (e, code, description, url, isMainFrame) => { if (isMainFrame) retryLater(); });
-  contents.on('render-process-gone', load);
   // Chromium only notices that a page has stopped answering when a key or a click goes unanswered, and a
   // looper gets neither. So the app asks the page something every 15 seconds, and after three questions in
   // a row with no answer at all it ends the page's process: render-process-gone then loads the page again.
   let unanswered = 0;
   const answered = () => { unanswered = 0; };
   setInterval(() => {
+    const contents = win.webContents; // of the window there is now
     if (contents.isLoadingMainFrame()) unanswered = 0;
     else if (unanswered === 3) {
       unanswered = 0;
@@ -223,7 +235,6 @@ function start() {
     if (win.isMinimized()) win.restore();
     win.focus();
   });
-  load();
 }
 
 // The smoke run: no network, no login item, nothing kept. The exit code is the answer; the reason for a 1
