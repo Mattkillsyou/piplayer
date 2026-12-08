@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# copied from cloud/public/fonts by the build scripts
+fonts/

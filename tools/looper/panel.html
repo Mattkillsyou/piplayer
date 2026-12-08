@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- The Esc panel: a small window of the app's own over the kiosk window (main.js, togglePanel). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+<title>Projection5000 Looper</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header class="masthead">
+  <svg viewBox="0 0 64 64" aria-hidden="true" role="img">
+    <rect width="64" height="64" fill="#000"/>
+    <rect x="34" y="10" width="24" height="26" fill="#fff"/>
+    <rect x="36" y="12" width="20" height="22" fill="#e8e8e8"/>
+    <polygon points="12,44 34,11 34,35" fill="rgba(255,255,255,0.45)"/>
+    <line x1="12" y1="44" x2="34" y2="11" stroke="rgba(255,255,255,0.8)"/>
+    <line x1="12" y1="44" x2="34" y2="35" stroke="rgba(255,255,255,0.8)"/>
+    <rect x="4" y="40" width="10" height="8" fill="#fff"/>
+    <rect x="13" y="42" width="2" height="4" fill="#fff"/>
+    <path d="M1 8 V1 H8 M56 63 H63 V56" stroke="#fff" fill="none"/>
+  </svg>
+  <div>
+    <div class="eyebrow">MATT BROWN'S</div>
+    <h1 class="wordmark">PROJECTION5000</h1>
+  </div>
+</header>
+<label for="display">Display</label>
+<select id="display"></select>
+<label class="check"><input id="login" type="checkbox">Start at login</label>
+<button id="quit" type="button">Quit</button>
+<script src="panel.js"></script>
+</body>
+</html>
