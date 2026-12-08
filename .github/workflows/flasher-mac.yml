@@ -1,6 +1,6 @@
 # Build the macOS SD Flasher (tools/flasher/build_mac.sh) for Apple Silicon and Intel, run the flasher tests on
 # macOS, and attach the DMGs to a release. Manual (workflow_dispatch, optionally naming a release tag to upload
-# to) or on every published release. Needs nothing but GITHUB_TOKEN; the app is ad hoc signed, not notarized.
+# to) or on every published flasher release. Needs nothing but GITHUB_TOKEN; the app is ad hoc signed, not notarized.
 # The Windows exe is built by hand with build.ps1 and is not touched here.
 name: flasher-mac
 
@@ -23,6 +23,9 @@ permissions:
 
 jobs:
   build:
+    # Flasher releases are tagged v<version>. A looper release (looper-v<version>) must not get a flasher built
+    # into it.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     strategy:
       fail-fast: false
       matrix:
