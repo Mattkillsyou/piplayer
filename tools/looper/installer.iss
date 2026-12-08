@@ -21,6 +21,9 @@ OutputDir=dist
 OutputBaseFilename=Projection5000-Looper-Setup
 SetupIconFile=icon.ico
 PrivilegesRequired=lowest
+; A running looper is ended by PrepareToInstall, below. Setup's own way of closing programs is switched off:
+; it does not close the looper (its log: "Some applications could not be shut down") and then stops.
+CloseApplications=no
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -40,3 +43,23 @@ Name: "{autoprograms}\Projection5000 Looper"; Filename: "{app}\Projection5000 Lo
 ; Start at login is the app's own doing (main.js, setLoginItemSettings: a Run value named after its
 ; AppUserModelId). Setup writes nothing here; uninstalling takes the value away with the app.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "com.mattbrown.projection5000.looper"; Flags: uninsdeletevalue
+
+[UninstallRun]
+; A looper runs all day, so it is most likely running when someone uninstalls it or runs a newer Setup. It
+; is ended first (here, and in PrepareToInstall below), or the files it has open could not be removed or replaced.
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM ""Projection5000 Looper.exe"""; Flags: runhidden; RunOnceId: "EndLooper"
+
+[UninstallDelete]
+; What the app kept for this user goes with it: the stored videos (gigabytes of them), the computer's
+; device token and looper.json. A newer Setup run over this one does not come this way.
+Type: filesandordirs; Name: "{userappdata}\Projection5000 Looper"
+
+[Code]
+// As [UninstallRun] does for the uninstaller: a newer Setup run over a looper that is playing ends it first.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM "Projection5000 Looper.exe"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  Result := '';
+end;
