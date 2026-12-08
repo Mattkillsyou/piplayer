@@ -209,12 +209,13 @@
   }
 
   // ---- the stage -------------------------------------------------------------------------------------
-  // Everything in #play-stage is made here: the Start button first (play.css keeps the pointer for
-  // what follows it), two videos and a picture on top of each other, and the idle screen.
+  // Everything in #play-stage is made here: in a browser the Start button first (play.css keeps the
+  // pointer for what follows it), then two videos and a picture on top of each other, and the idle
+  // screen. The app has no button.
 
   const stage = $('play-stage');
   const add = (tag, props) => stage.appendChild(Object.assign(document.createElement(tag), props));
-  const startButton = add('button', { id: 'play-start', type: 'button', className: 'btn', textContent: 'Start', hidden: true });
+  const startButton = looper ? null : add('button', { id: 'play-start', type: 'button', className: 'btn', textContent: 'Start' });
   const slots = [0, 1].map(() => ({ v: add('video', { preload: 'auto', muted: true }), sha: null, url: null, first: null }));
   // decoding sync: the picture comes up whole in one frame, never a frame of black first
   const img = add('img', { alt: '', decoding: 'sync' });
@@ -238,11 +239,12 @@
   // requestVideoFrameCallback says when that is: in its last half second every frame of the video on
   // screen counts down to it.
   //
-  // How early is each file's own head start. Every start teaches what it would have needed: a
-  // start made out of sight and the first start on screen say how long the video took to get going,
-  // and after a loop point the incoming video's own frames say how far behind or ahead it came up,
-  // which corrects the head start it had. The next head start is the middle one of the file's last
-  // five, so a steady error goes away and one odd start does not throw the next.
+  // How early is each file's own head start. Every start on screen teaches what it would have
+  // needed: a start that is no loop point says how long the video took to get going, and after a
+  // loop point the incoming video's own frames say how far behind or ahead it came up, which
+  // corrects the head start it had. The next head start is the middle one of the file's last five,
+  // so a steady error goes away and one odd start does not throw the next. Until a file has been
+  // on screen, the time its start out of sight took is the guess.
   // `ended` (and `timeupdate`, for a cut-off) is the trigger of last resort, and the only one where
   // requestVideoFrameCallback does not exist. The method and its numbers come from
   // tools/looper/looptest, which is also where to measure a change made here.
@@ -296,7 +298,9 @@
           // The first frame that moves since play(): it tells when the first frame's time began on the display.
           const zero = m.expectedDisplayTime - (m.mediaTime - s.first) * 1000;
           if (c.rehearsing) {
-            learn(s.sha, zero - c.since);
+            // A first guess only. A file is opened again, and rehearsed, every time it comes round
+            // in a playlist of several, and this start is slower than the ones that count.
+            if (!starts[s.sha]) learn(s.sha, zero - c.since);
             rehearsed(c);
           } else {
             c.zero = zero;
@@ -315,9 +319,9 @@
   });
   img.addEventListener('error', () => { if (on && on.picture) spoiled(on); });
 
-  // Gets an item ready underneath to come next. A video is loaded, makes one start out of sight (a
-  // video's first start is its slowest, and this one says how long the file takes to get going) and
-  // waits, paused on its first frame. A picture is read.
+  // Gets an item ready underneath to come next. A video is loaded, makes one start out of sight (the
+  // first start after a file is opened is its slowest, so that one is spent here) and waits, paused
+  // on its first frame. A picture is read.
   function cue(item, index) {
     const kind = showing(item);
     const c = { item, index, picture: kind.picture, seconds: kind.seconds, ready: false };
@@ -344,7 +348,9 @@
     const s = c.s = slots.find((x) => x !== busy && x.sha === item.sha256) || slots.find((x) => x !== busy);
     s.v.muted = !sound;
     s.v.volume = QUIET; // until it comes to the top: its head start is played underneath
-    if (s.sha === item.sha256) return rewind(c); // it has played this very file: back to its first frame
+    // It holds this very file: back to its first frame. Not while the file is still being opened:
+    // a video with nothing loaded does not seek, and `seeked` would never come.
+    if (s.sha === item.sha256 && s.v.readyState) return rewind(c);
     s.sha = null;
     source(item).then((url) => {
       if (up !== c) return URL.revokeObjectURL(url);
@@ -763,7 +769,6 @@
       const awake = () => {
         if (navigator.wakeLock && document.visibilityState === 'visible') navigator.wakeLock.request('screen').catch(() => {});
       };
-      startButton.hidden = false;
       startButton.addEventListener('click', () => {
         soundOn();
         if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
