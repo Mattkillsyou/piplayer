@@ -211,7 +211,7 @@ def run(base, persist, fake):
     assert r.status_code == 303, (r.status_code, r.text[:200])
     assert "<code>ops@example.net</code>, <code>matt@example.net</code>" in admin.get("/settings").text
     r = admin.post("/devices/%d/tunnel" % row["id"])
-    assert (r.status_code, r.headers.get("location")) == (303, "/devices"), (r.status_code, r.headers.get("location"))
+    assert (r.status_code, r.headers.get("location")) == (303, "/devices#device-%d" % row["id"]), (r.status_code, r.headers.get("location"))
     assert fake.shapes() == [
         "GET /accounts/%s/cfd_tunnel" % ACCT, "POST /accounts/%s/cfd_tunnel" % ACCT,
         "PUT /accounts/%s/cfd_tunnel/tun-1/configurations" % ACCT,
@@ -238,7 +238,7 @@ def run(base, persist, fake):
     # 3. Recreate tunnel: a new tunnel behind the same hostname
     n = len(fake.calls)
     r = admin.post("/devices/%d/tunnel" % row["id"])
-    assert (r.status_code, r.headers.get("location")) == (303, "/devices"), (r.status_code, r.headers.get("location"))
+    assert (r.status_code, r.headers.get("location")) == (303, "/devices#device-%d" % row["id"]), (r.status_code, r.headers.get("location"))
     assert "Tunnel ready: https://pi-a-cam.photogen5000.com/" in admin.get("/devices").text
     tun_a = dev_row(persist, "pi-a")["tunnel_id"]
     assert tun_a not in (None, "tun-1"), tun_a
@@ -293,7 +293,7 @@ def run(base, persist, fake):
     row_d = dev_row(persist, "pi-d")
     fake.refuse = "POST /zones/%s/dns_records" % ZONE
     r = admin.post("/devices/%d/tunnel" % row_d["id"])
-    assert (r.status_code, r.headers.get("location")) == (303, "/devices"), (r.status_code, r.headers.get("location"))
+    assert (r.status_code, r.headers.get("location")) == (303, "/devices#device-%d" % row_d["id"]), (r.status_code, r.headers.get("location"))
     page = admin.get("/devices").text
     banner = page.split('<div class="alert error" role="alert">', 1)[1].split("</div>", 1)[0] if '<div class="alert error" role="alert">' in page else ""
     assert banner.startswith("Tunnel creation failed: Cloudflare API POST /zones/.../dns_records: refused by the e2e fake"), banner
@@ -305,7 +305,7 @@ def run(base, persist, fake):
     fake.refuse = None
     n = len(fake.calls)
     r = admin.post("/devices/%d/tunnel" % row_d["id"])
-    assert (r.status_code, r.headers.get("location")) == (303, "/devices"), (r.status_code, r.headers.get("location"))
+    assert (r.status_code, r.headers.get("location")) == (303, "/devices#device-%d" % row_d["id"]), (r.status_code, r.headers.get("location"))
     assert "Tunnel ready: https://pi-d-cam.photogen5000.com/" in admin.get("/devices").text
     assert "POST /accounts/%s/cfd_tunnel" % ACCT not in fake.shapes(n), "the retry reused the tunnel"
     assert [t["name"] for t in fake.tunnels].count("p5k-pi-d") == 1
@@ -322,7 +322,7 @@ def run(base, persist, fake):
     page = bob.get("/settings").text
     assert "<code>bob@example.net</code>" in page and "ops@example.net" not in page and "Devices with a tunnel: 0" in page, page[:300]
     r = bob.post("/devices/%d/tunnel" % row_e["id"])
-    assert (r.status_code, r.headers.get("location")) == (303, "/devices"), (r.status_code, r.headers.get("location"))
+    assert (r.status_code, r.headers.get("location")) == (303, "/devices#device-%d" % row_e["id"]), (r.status_code, r.headers.get("location"))
     assert "Tunnel ready: https://pi-e-cam.photogen5000.com/" in bob.get("/devices").text
     app = next(a for a in fake.apps if a["domain"] == "pi-e-cam.photogen5000.com")
     include = [p["include"] for p in fake.policies[app["id"]]]
