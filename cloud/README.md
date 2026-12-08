@@ -72,8 +72,8 @@ real request origin.
 `0008_login_failures_index`, `0009_device_owner`, `0010_default_playlist`, `0011_password_reset`,
 `0012_device_decode_mode`, `0013_device_frame_pacing`, `0014_device_decoder`,
 `0015_device_render_profile`, `0016_accounts`, `0017_upload_links`, `0018_upload_link_projectors`,
-`0019_media_trash` and `0020_device_alerts_paused` add to it (see the Schema section of MODULES.md
-for what each one adds; the database is at `schema_version` 20).
+`0019_media_trash`, `0020_device_alerts_paused` and `0021_device_kind` add to it (see the Schema
+section of MODULES.md for what each one adds; the database is at `schema_version` 21).
 `0006` heals duplicate media rows and duplicate open alerts itself before its unique indexes go
 on, so no manual step precedes it. `0010` creates the "Default" playlist (unless one of that name
 exists), points `settings.default_playlist_id` at it and appends every media file that is in no
@@ -186,6 +186,10 @@ npm run deploy                                    # migrate:remote, then wrangle
 goes to `/dashboard`. `/flasher` (any signed-in role, "SD Flasher" in the top bar) has the SD
 flasher downloads (`FLASHER_VERSION` in `src/pages/flasher.js` names the release) and the
 first-run steps; the old `/download` address goes there when signed in, to `/` otherwise.
+`/looper` (any signed-in role, "Video Looper" in the top bar) has the Video Looper downloads
+(`LOOPER_VERSION` in `src/pages/looper.js` names the release, tag `looper-v<version>`) and its
+first-open steps; `/play` is the page a computer opens to become a looper, in that app or in a
+browser (MODULES.md "Computers as loopers").
 While the `users` table is empty every page redirects to `/setup`; `GET /setup?token=<SETUP_TOKEN>`
 shows the form (username, password twice), `POST /setup` creates the admin and logs in. Wrong
 or missing token → 403; once a user exists `/setup` → 404 (the first admin also adopts whatever

@@ -27,6 +27,14 @@ vitest-pool-workers 0.22 accepts (a later date makes `npm test` fail to boot).
 
 ## Request flow (`src/index.js`)
 
+Ahead of everything below: a GET or HEAD over plain http whose path is not under `/api/` answers
+301 to the same address on https, with no cookie and no database read, unless the hostname is
+local (`localhost`, `127.0.0.1`, `[::1]`, or a name ending in `.test` or `.localhost`: the dev
+server and the tests). A browser on http does not keep the Secure session cookie, so a sign-in
+there would look like a wrong password. The device API is answered over http as before: a Pi
+calls it at whatever address its card holds, and a 301 would turn its POSTs into GETs
+(`test/https_redirect.test.js`).
+
 1. `/static/*` → `env.ASSETS.fetch` (public/ is the assets root: `/static/style.css` = `public/style.css`).
 2. `db.assertMigrated(env)` — once per isolate; `meta.schema_version` missing or below
    `db.SCHEMA_VERSION` → a plain-English 500 naming `npm run migrate:remote` on every
@@ -556,7 +564,12 @@ deleted (`pages/devices.visibleDevices`) each take one indexed read. It also add
 each. Nothing else changes, so the worker from before it keeps serving between `migrations apply`
 and `wrangler deploy`.
 
-`db.js` exports `SCHEMA_VERSION` (20) and `assertMigrated` compares `meta.schema_version`
+`migrations/0021_device_kind.sql` (schema_version 21) adds `devices.kind` (TEXT NOT NULL DEFAULT
+'pi', `'pi'` or `'computer'`; Computers as loopers below). Every existing row is a Pi, and so is
+every row the worker from before it makes, so that worker keeps serving between `migrations
+apply` and `wrangler deploy`.
+
+`db.js` exports `SCHEMA_VERSION` (21) and `assertMigrated` compares `meta.schema_version`
 to it: every migration ends with the `schema_version` write and bumps the constant to match.
 The test harness applies every file in `migrations/` in order
 (`vitest.config.js` readD1Migrations + `test/apply-migrations.js`), so a new migration needs no wiring.
@@ -715,6 +728,27 @@ and the manual live URL keeps working.
 
 Deleting a device leaves its tunnel, CNAME and Access app in Cloudflare (still gated by Access);
 remove them by hand or recreate the device with the same id to reuse them.
+
+## Computers as loopers (`pages/play.js`, `pages/looper.js`, migration 0021)
+
+A computer plays an account's loop in a browser or in the desktop app (`tools/looper`), as a
+`devices` row with `kind = 'computer'`; every other row is a `'pi'`. `kind` is written only by
+`api.registerDevice` and never taken from a request, and it alone decides what follows, never
+what the device reports about itself (`pi_model`, `camera_supported`).
+
+| where | what |
+|---|---|
+| `GET /play` (`pages/play.js`) | public and bare: `html()`, not `layout()`, so no menu, `style.css` or `app.js` (`public/play.css`, `sha256.js` and `play.js` do the rest), and it never prints a device name. Nobody signed in, or a viewer: `#play-signin` to `/login?next=/play` (a viewer also reads `api.VIEW_ONLY` in `#play-error`); an editor or admin: `#play-form` and `<meta name="csrf-token">`. No inline script, style or data attribute. While no user exists it answers 303 `/setup` like every page |
+| `POST /play/register` (editor+, JSON `{name}`, `X-CSRF-Token`) | `auth.requireRole` before the body is read; 400 `body must be a JSON object` or `Name must be 1-120 characters`. The device id is never the caller's: the name as a slug (NFKD, ASCII only, lowercase, every other run of characters a hyphen, cut to 58; `computer` when nothing is left) plus a hyphen and four random characters of `a-z0-9`. `api.registerDevice` with `kind: "computer"` only inserts: for an id that exists, in any account, it writes nothing and answers null, and the handler draws again, five draws in all, then 409 `A device with that ID already exists`. The row: the caller as owner, `camera_supported = 0`, the account's enroll group and playlist, no tunnel; audit `register_device`; the hourly cap on new rows applies (429). 200 `{device_id, name, token}`, and `auth.destroySession`: the browser keeps its device token and no console session. No other answer ends the session |
+| `GET /play-sw.js` | public: the asset `public/play-sw.js` through `env.ASSETS` (404 until it exists) with `cache-control: no-cache`, at the root so that its scope can be `/play` |
+| `GET /looper` (`pages/looper.js`, any signed-in role) | the three downloads of release `looper-v<LOOPER_VERSION>` (`LOOPER_RELEASE`), Open in browser (`/play`) and the first-open steps, two of them the SD flasher's own (`pages/flasher.js` `WINDOWS_FIRST_OPEN_STEP`, `MAC_FIRST_OPEN_STEP`). "Video Looper" is the second entry of `layout.js` `NAV`, for editors and admins |
+| `GET /api/sync/:device_id` | the manifest keys of a Pi; a reported `camera_supported` is not stored and `tunnel` is always `null` |
+| `GET /api/camera-config/:device_id` | `{source: "none", version}`, whatever the account's camera settings and the row hold (`pages/devices.cameraConfig`) |
+| `POST /api/camera/:device_id` | 403 `Not available for a computer` (`pages/devices.NOT_FOR_COMPUTER`) once the token is known, before the body is read |
+| `POST /api/operator/devices` with a computer's id | as for any known id of the caller's own (`api.registerDevice`): a new token, and the row is a `'pi'` again with `camera_supported` NULL, so the computer's token answers 401 from then on |
+| `POST /devices/:id/command` | `force-sync` and `restart-mpv` only (`COMPUTER_COMMANDS`). Every other command, and `/projector`, `/camera-url`, `/camera-source`, `/tunnel` and `/regen-token`: 400 `Not available for a computer` (`requirePi`, the first thing asked of the row `requireDevice` returns: what a handler checks before it loads the row still comes first, and another account's row is still a 404) |
+| `POST /devices/update-all` | computers are skipped, in the count of those not checking in too; the button shows only when the list holds a Pi |
+| Devices row, Dashboard tile | no Camera block, Projector block, Reboot, updates or Token / install; Resync, Restart playback, the notice after them and the delete confirmation say "the computer". A Pi's card is unchanged |
 
 ## Accounts (`accounts.js`, migration 0016)
 
