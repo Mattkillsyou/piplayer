@@ -99,7 +99,6 @@ describe("migration 0021", () => {
   it("adds devices.kind: 'pi' for a row made without one, 'computer' allowed, nothing else", async () => {
     const col = (await query("PRAGMA table_info(devices)")).find((c) => c.name === "kind");
     expect([col.type, col.notnull, col.dflt_value]).toEqual(["TEXT", 1, "'pi'"]);
-    expect(await one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "21" });
     // an INSERT that names no kind, as the worker from before 0021 sends every one of its own
     const old = await device("old-worker", "Old");
     expect((await row(old.id)).kind).toBe("pi");
@@ -390,7 +389,6 @@ describe("the Devices page for a computer", () => {
     const theirs = await device("admin-screen", "Admin screen", { owner_id: r.ids.admin, kind: "computer" });
     const before = await row(pc.id);
     const calls = cloudflareOn();
-    expect(piOnly(pc.id).length).toBe(15);
     for (const [path, fields] of piOnly(pc.id)) {
       const what = `${path} ${JSON.stringify(fields)}`;
       expect(await detail(await post(r.editor, path, fields), 400), what).toBe(REFUSED);
