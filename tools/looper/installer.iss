@@ -3,10 +3,6 @@
 ; (PrivilegesRequired=lowest: {autopf} is then %LOCALAPPDATA%\Programs), so Windows asks for no administrator.
 ; Version comes from build.ps1 (/DAppVersion=..., read from package.json).
 
-#ifndef AppVersion
-  #define AppVersion "1.0.0"
-#endif
-
 [Setup]
 AppId={{42A1E1D5-EDBE-4BB0-8109-1A58E15C9D92}
 AppName=Projection5000 Looper
@@ -38,6 +34,11 @@ Source: "dist\Projection5000 Looper-win32-x64\*"; DestDir: "{app}"; Flags: ignor
 
 [Icons]
 Name: "{autoprograms}\Projection5000 Looper"; Filename: "{app}\Projection5000 Looper.exe"
+
+[Run]
+; Setup ends a running looper (PrepareToInstall, below); this starts it again, after a /SILENT run too, so the
+; projector does not sit on the desktop until the next login.
+Filename: "{app}\Projection5000 Looper.exe"; Description: "Start Projection5000 Looper"; Flags: nowait postinstall
 
 [Registry]
 ; Start at login is the app's own doing (main.js, setLoginItemSettings: a Run value named after its
