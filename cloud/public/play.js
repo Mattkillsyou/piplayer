@@ -157,8 +157,18 @@
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       if (busy) return; // a second click would add a second computer
-      busy = true;
       error.hidden = true;
+      // The answer adds the computer and ends the console session, so first make sure this browser
+      // lets the page keep it (one as long as any answer: a name of 120 characters and the rest).
+      try {
+        localStorage.setItem('looper.device', 'x'.repeat(512));
+        localStorage.removeItem('looper.device');
+      } catch (err) {
+        error.textContent = 'This browser does not let the page store anything';
+        error.hidden = false;
+        return;
+      }
+      busy = true;
       fetch('/play/register', {
         method: 'POST',
         redirect: 'manual',
