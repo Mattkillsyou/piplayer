@@ -275,8 +275,8 @@ function start() {
 
   // When the GPU process dies (a display driver resets or is updated) the video on screen fails with it, while the
   // page goes on answering, and the page may pass over a healthy file for that error: the player page is loaded
-  // again. Chromium bounds how often: it draws without the GPU after its third death, and ends the app after the
-  // sixth (Electron 45; the ninth in 26), each counted for about an hour.
+  // again, once for each death. Chromium bounds the deaths: with them two seconds apart it drew without the GPU
+  // after the third, and ended the app after the sixth (Electron 45; the ninth in 26).
   app.on('child-process-gone', (e, details) => {
     if (details.type === 'GPU' && !ending && win.webContents.getURL() === HOME.href) load();
   });
