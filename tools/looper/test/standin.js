@@ -72,6 +72,13 @@
     // service worker has the page: under Electron 26 a refused connection takes two seconds.
     // WebRTC is tried later, only once shell_test.py has seen that it cannot raise a firewall prompt ('rtc' below).
     if (!r.controlledAtStart) {
+      // also once: a download the page starts by itself, which would put a Save dialog over the picture, and a
+      // paste by script, which Electron 26 allows with nobody asked. The app refuses both.
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob(['looper']));
+      link.download = 'looper-test.txt';
+      link.click();
+      r.paste = document.execCommand('paste');
       document.head.insertAdjacentHTML('beforeend', '<link rel="dns-prefetch" href="//looper-test-prefetch.localhost">');
       const transport = new WebTransport('https://' + there);
       for (const end of [transport.ready, transport.closed]) end.catch(() => {});
@@ -96,6 +103,7 @@
     if (next === 'reload') location.reload();
     if (next === 'redirect') location.href = '/redirect?to=navigation';
     if (next === 'close') window.close(); // the site's page may not end the app
+    if (next === 'other') location.href = '/other'; // another page of the site, which stops answering (shell_test.py)
     if (next === 'veto') {
       // a page that refuses to be left, as the console's upload page does while an upload is busy
       window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'stay'; return 'stay'; };

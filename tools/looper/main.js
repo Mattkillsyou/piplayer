@@ -30,6 +30,9 @@ app.commandLine.appendSwitch('no-proxy-server');
 // as a page makes a connection: on Windows that alone puts a firewall prompt over the picture. WebRTC here has
 // no UDP and no list of networks (web-contents-created, below), so it has no address to hide.
 app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
+// Electron 26 lets a page read the clipboard by script (document.execCommand('paste')) and asks nobody; Electron
+// 45 already refuses. A paste by key still works.
+app.commandLine.appendSwitch('blink-settings', 'DOMPasteAllowed=false');
 
 let win; // the kiosk window
 let panel; // the Esc panel while it is open
@@ -177,6 +180,8 @@ function guard() {
   // Kept storage is the one permission the player needs (navigator.storage.persist()).
   ses.setPermissionRequestHandler((contents, permission, callback) => callback(permission === 'persistent-storage'));
   ses.setPermissionCheckHandler((contents, permission) => permission === 'persistent-storage');
+  // The player downloads nothing. A download a page starts would put a Save dialog over the picture.
+  ses.on('will-download', (e) => e.preventDefault());
   // No menu: its shortcuts zoom, reload, leave full screen and open the developer tools. A Mac keeps Quit
   // (Cmd+Q) and the edit shortcuts, which only work there through a menu.
   Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }]) : null);
@@ -213,7 +218,7 @@ function open() {
 }
 
 function start() {
-  try { settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) || {}; } catch (e) {}
+  try { settings = lib.readSettings(fs.readFileSync(settingsFile(), 'utf8')); } catch (e) {}
   if (!MAC) app.setAppUserModelId(lib.APP_ID); // names the Start at login entry, which installer.iss removes by this name
   if (firstStart()) return;
   guard();
@@ -224,19 +229,31 @@ function start() {
   process.on('uncaughtException', (e) => console.error(e));
 
   // Chromium only notices that a page has stopped answering when a key or a click goes unanswered, and a
-  // looper gets neither. So the app asks the page something every 15 seconds, and after three questions in
-  // a row with no answer at all it ends the page's process: render-process-gone then loads the page again.
+  // looper gets neither. So the app asks the player page something every 15 seconds, and after three questions
+  // in a row with no answer at all it ends the page's process: render-process-gone then loads the page again.
+  // Only the player page: the console's pages wait on a person in confirm() and alert(), which looks the same.
+  // A load is watched too: one the site took and never answers ends in no error, so after four rounds it starts over.
   let unanswered = 0;
+  let loading = 0; // rounds in a row spent loading
   const answered = () => { unanswered = 0; };
   setInterval(() => {
     const contents = win.webContents; // of the window there is now
-    if (contents.isLoadingMainFrame()) unanswered = 0;
-    else if (unanswered === 3) {
+    if (contents.isLoadingMainFrame()) {
       unanswered = 0;
-      contents.forcefullyCrashRenderer();
+      if (++loading === 4) {
+        loading = 0;
+        load();
+      }
     } else {
-      unanswered += 1;
-      contents.mainFrame.executeJavaScript('0').then(answered, answered); // an error is an answer too
+      loading = 0;
+      if (contents.getURL() !== HOME.href) unanswered = 0;
+      else if (unanswered === 3) {
+        unanswered = 0;
+        contents.forcefullyCrashRenderer();
+      } else {
+        unanswered += 1;
+        contents.mainFrame.executeJavaScript('0').then(answered, answered); // an error is an answer too
+      }
     }
   }, 15000);
 

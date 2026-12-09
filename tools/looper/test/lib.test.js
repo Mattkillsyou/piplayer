@@ -71,6 +71,13 @@ test('the network stack finds the site\'s own host and port, and port 1 of this 
   assert.equal(rules('http://localhost/play'), 'MAP localhost:80 localhost:80 , MAP * 127.0.0.1:1');
 });
 
+test('looper.json counts only when it holds an object: anything else is a first start, not a crash', () => {
+  assert.deepEqual(lib.readSettings('{"loginSet":true,"display":{"id":22}}'), { loginSet: true, display: { id: 22 } });
+  for (const text of ['5', '"x"', 'null', 'true', '[]', '[{"loginSet":true}]', '', '{', 'not json']) {
+    assert.deepEqual(lib.readSettings(text), {}, text);
+  }
+});
+
 const A = { id: 11, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, size: { width: 1920, height: 1080 } };
 const B = { id: 22, bounds: { x: 1920, y: 0, width: 1280, height: 800 }, size: { width: 1280, height: 800 } };
 const remembered = (d) => ({ id: d.id, bounds: d.bounds });
@@ -78,6 +85,8 @@ const remembered = (d) => ({ id: d.id, bounds: d.bounds });
 test('the window goes to the remembered display while it is connected', () => {
   assert.equal(lib.pickDisplay([A, B], remembered(B), A), B);
   assert.equal(lib.pickDisplay([A, B], remembered(A), B), A, 'even when another display is the primary one');
+  const bigger = { ...B, bounds: { ...B.bounds, width: 1920, height: 1080 } };
+  assert.equal(lib.pickDisplay([A, bigger], remembered(B), A), bigger, 'known by its id, though its size changed');
 });
 
 test('the window waits on the primary display while the remembered one is gone, and goes back when it returns', () => {
@@ -91,6 +100,8 @@ test('a display that came back under a new id is known by its place on the deskt
   assert.equal(lib.pickDisplay([A, again], remembered(B), A), again);
   const moved = { ...B, id: 33, bounds: { ...B.bounds, x: -1280 } };
   assert.equal(lib.pickDisplay([A, moved], remembered(B), A), A, 'another id in another place is another display');
+  const resized = { ...B, id: 33, bounds: { ...B.bounds, width: 1920, height: 1080 } };
+  assert.equal(lib.pickDisplay([A, resized], remembered(B), A), A, 'another id and another size is another display');
 });
 
 test('with nothing remembered, or a record that makes no sense, the window is on the primary display', () => {

@@ -31,6 +31,14 @@ function hostRules(home) {
   return `MAP ${site} ${site} , MAP * 127.0.0.1:1`;
 }
 
+// looper.json as main.js reads it: what it holds when that is an object, else nothing remembered. A number or a
+// list would stop the first start of the installed app, which writes loginSet into it.
+function readSettings(text) {
+  let read;
+  try { read = JSON.parse(text); } catch (e) { return {}; }
+  return read && typeof read === 'object' && !Array.isArray(read) ? read : {};
+}
+
 // The display the window belongs on: the remembered one while it is connected, else the primary one. The
 // operating system may hand a display a new id when it comes back, so the same place on the desktop counts too.
 function pickDisplay(displays, remembered, primary) {
@@ -81,4 +89,4 @@ function smoke(argv) {
   return argv.includes('--smoke');
 }
 
-module.exports = { APP_ID, ownPage, allowed, hostRules, pickDisplay, displayList, launchAgent, smoke };
+module.exports = { APP_ID, ownPage, allowed, hostRules, readSettings, pickDisplay, displayList, launchAgent, smoke };

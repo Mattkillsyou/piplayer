@@ -6,13 +6,14 @@ r"""The shell on a real screen, against a stand-in for the player page (standin.
 electron.exe runs the app from source (the folder above this one); any other exe is taken to be the app.
 Windows only; needs Pillow for the grabs.
 
-For close to two minutes the kiosk window covers the screen. The test presses Esc, Tab, Space and
+For about four and a half minutes the kiosk window covers the screen. The test presses Esc, Tab, Space and
 Alt+F4, each one only while a window of the app has the keyboard, so no other program ever gets a key. It
 uses its own profile folder and two ports on 127.0.0.1 (the site, and "elsewhere" over TCP and UDP), and kills
 what it started. Nothing it asks of the app leaves this computer, also where the app fails the test.
 
 What it shows, each as a line "ok" or "FAIL":
-  - the window fills the screen and is black with nothing on it while the page cannot be loaded
+  - the window fills the screen and is black with nothing on it while the page cannot be loaded; while no panel is
+    open that holds to the bottom row (no taskbar over the picture)
   - Esc opens the panel above the kiosk window and closes it again, also while the page cannot be loaded
   - the app tries again by itself: after a refused connection, an error page and a redirect elsewhere
   - window.looper is as agreed, and the site's page cannot change the display or the login item, or quit
@@ -23,9 +24,12 @@ What it shows, each as a line "ok" or "FAIL":
     WebRTC's mDNS is off, a WebRTC connection in the page has no UDP (Chromium's own log says so) and the app
     listens on nothing but this computer's own address while it is open. The connection is made only once mDNS is
     seen to be off, and nothing gathers addresses: either could raise a Windows firewall prompt
-  - permissions are refused, except kept storage
+  - permissions are refused, except kept storage; so are a download the page starts (no Save dialog) and a paste
+    by script
   - a Blob address plays with its sound on and no click, a data: picture loads, a service worker takes the page
-  - the page is loaded again after its process dies, and after it stops answering
+  - the page is loaded again after its process dies, after it stops answering, and after the site took the
+    request for it and never answered; another page of the site that stops answering is left alone (the console's
+    pages wait on a person in confirm(), which looks the same)
   - window.close() from the site's page does not end the app: the window and the page come back
   - a second start leaves the one instance; Quit in the panel and Alt+F4 end the app with exit code 0, also
     while the page refuses to be left (beforeunload)
@@ -72,13 +76,18 @@ self.addEventListener('connect', (e) => {
   port.onmessage = (m) => socket(m.data).then((end) => port.postMessage(end));
 });
 """
+# Another page of the site: once it has loaded it says it is there and stops answering, as a console page does
+# while confirm() waits
+OTHER_PAGE = b"""<body style="background:#000"><script>
+onload = () => setTimeout(() => fetch('/report', { method: 'POST', body: '{"other": true}' }).then(() => { for (;;); }), 500);
+</script>"""
 
 user32 = ctypes.windll.user32
 user32.GetForegroundWindow.restype = wintypes.HWND
 
 reports = queue.Queue()   # what the stand-in page posted
 elsewhere = []            # whatever reached the other origin: a connection, a request, a UDP packet
-site = {"broken": False, "next": b"", "elsewhere": 0}
+site = {"broken": False, "stall": False, "next": b"", "elsewhere": 0}
 failures = []
 
 
@@ -108,10 +117,15 @@ class Site(Handler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/play":
-            if site["broken"]:
+            if site["stall"]:
+                site["stall"] = False
+                time.sleep(300)   # taken and never answered: the app has to give up on it and ask again
+            elif site["broken"]:
                 self.answer(500, WHITE_PAGE + b"broken")
             else:
                 self.answer(200, (HERE / "standin.html").read_bytes())
+        elif path == "/other":
+            self.answer(200, OTHER_PAGE)
         elif path == "/standin.js":
             self.answer(200, (HERE / "standin.js").read_bytes(), "text/javascript")
         elif path == "/sw.js":
@@ -254,9 +268,11 @@ def main():
     command = [str(exe)] + ([] if packaged else [str(APP)]) + [f"--user-data-dir={profile}"]
     env = dict(os.environ, LOOPER_URL=f"http://127.0.0.1:{port}/play?elsewhere={site['elsewhere']}")
     screen = (0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
-    # What the grabs are judged on: not the bottom 160 rows, where Windows shows the taskbar while the panel
-    # has the keyboard, and where a machine whose Windows is not activated says so over every window.
-    view = (0, 0, screen[2], screen[3] - 160)
+    # The grabs are judged to the bottom row, but for the corner where a machine whose Windows is not activated
+    # says so over every window. While the panel has the keyboard Windows shows the taskbar over the bottom of the
+    # picture (the kiosk window is not the active one), so grabs with the panel open leave out the bottom 160 rows.
+    corner = (screen[2] - 520, screen[3] - 160, screen[2], screen[3])
+    taskbar = (0, screen[3] - 160, screen[2], screen[3])
     mark = (0, 0, 100, 100)   # the stand-in page's white square
     log = open(shots / "app.log", "w")
     netlog = shots / "netlog.json"   # Chromium's own account of what the app asked of the network
@@ -264,14 +280,14 @@ def main():
     if packaged and login_entry():
         raise SystemExit(f"{APP_ID} is already a login item on this account ({login_entry()}): not touching it")
 
-    def shows(name, *white):
+    def shows(name, *white, panel=False):
         """Grab the screen: every box in `white` has white in it, and everything else is black."""
         image = ImageGrab.grab()
         image.save(shots / f"{name}.png")
         found = all(brightest(image, box) == 255 for box in white)
-        for box in white:
+        for box in white + (corner,) + ((taskbar,) if panel else ()):
             image.paste((0, 0, 0), box)
-        return found and brightest(image, view) == 0
+        return found and brightest(image, screen) == 0
 
     def start(*more):
         return subprocess.Popen(command + list(more), env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -305,11 +321,11 @@ def main():
         check("Esc reaches the app while the page cannot be loaded", press(app.pid, VK_ESCAPE))
         rect = wait(lambda: panel_of(app), 5)
         time.sleep(1.5)
-        check("Esc opens the panel, above the kiosk window", centred(rect) and shows("2-panel-cannot-load", rect), str(rect))
+        check("Esc opens the panel, above the kiosk window", centred(rect) and shows("2-panel-cannot-load", rect, panel=True),
+              str(rect))
         press(app.pid, VK_ESCAPE)
         check("Esc closes the panel", wait(lambda: not panel_of(app), 5))
-        time.sleep(0.5)
-        check("and the window is black again", shows("3-panel-closed"))
+        check("and the window is black again, to the bottom row", wait(lambda: shows("3-panel-closed"), 3))
 
         # ---- the site comes up ----
         serve(Elsewhere, site["elsewhere"])
@@ -342,11 +358,14 @@ def main():
         check("permissions are refused", (hello.get("notifications"), hello.get("geolocation"), hello.get("geolocationQuery"))
               == ("denied", 1, "denied"), str([hello.get(k) for k in ("notifications", "geolocation", "geolocationQuery", "microphone")]))
         check("kept storage is granted", (hello.get("persist"), hello.get("persisted")) == (True, True))
+        check("the page cannot paste by script", hello.get("paste") is False, str(hello.get("paste")))
         check("a Blob address plays with its sound on and no click", hello.get("play") == "resolved"
               and hello.get("playing") == {"muted": False, "moved": True, "pictures": True}, str(hello.get("playing")))
         check("a data: picture loads and a service worker takes the page",
               hello.get("dataPicture") == "loaded" and hello.get("worker") in ("activating", "activated"))
         time.sleep(2)   # by now it has tried to navigate elsewhere
+        check("a download the page started by itself is refused: no Save dialog", [r for _, r in windows(app.pid)] == [screen],
+              str(windows(app.pid)))
         check("a navigation elsewhere is refused: the page is still on the screen", shows("4-page", mark))
         # WebRTC, with no peer, and only once the page's processes show that WebRTC's mDNS is off: it listens on
         # UDP 5353 on every network as soon as a page makes a connection, which is the socket that puts a firewall
@@ -364,8 +383,8 @@ def main():
             check("WebRTC in the site's page has no UDP and no list of this computer's networks (Chromium's log)",
                   bool(routing) and all("multiple_routes: 0, nonproxied_udp: 0" in line for line in routing),
                   routing[0] if routing else "no such line in the log")
-        check("the app listens on nothing but this computer's own address, with the page's connection open",
-              listening(app.pid) == [], str(listening(app.pid)))
+        heard = listening(app.pid)
+        check("the app listens on nothing but this computer's own address, with the page's connection open", heard == [], str(heard))
         check("a second start ends by itself and leaves one window", subprocess.run(command, env=env, timeout=30).returncode == 0
               and len(windows(app.pid)) == 1)
 
@@ -381,6 +400,13 @@ def main():
         time.sleep(4)
         check("a redirect elsewhere is not followed", shows("6-redirect"))
         check("and the app goes back to the page", bool(next_report(20)))
+        # Another page of the site stops answering, and is left alone: a console page waiting on a person in
+        # confirm() looks the same. Its process is ended next, and the app goes back to the player page.
+        site["next"] = b"other"
+        other = next_report(10)
+        time.sleep(70)
+        check("another page of the site that does not answer is left alone for 70 s",
+              bool(other and other.get("other")) and next_report(0.1) is None, f"there: {bool(other)}")
         killed = powershell(f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={app.pid}' | Where-Object {{ $_.CommandLine -like "
                             "'*--type=renderer*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }").split()
         check("the page is loaded again after its process died", bool(killed) and bool(next_report(20)), f"killed {killed}")
@@ -391,6 +417,12 @@ def main():
         check("the page is loaded again after it stopped answering", bool(hanging and hanging.get("hanging") and back),
               f"{time.monotonic() - began:.0f} s")
         print(f"      (back {time.monotonic() - began:.0f} s after it hung)")
+        site["stall"], site["next"] = True, b"reload"   # the site takes the request for the page and never answers
+        began = time.monotonic()
+        back = next_report(100)
+        check("a load the site never answers is made again", bool(back) and time.monotonic() - began < 80,
+              f"{time.monotonic() - began:.0f} s")
+        print(f"      (back {time.monotonic() - began:.0f} s after the site stopped answering)")
         check("nothing at all reached the other origin: no request, no connection, no UDP packet", elsewhere == [],
               str(sorted(set(elsewhere))))
 
@@ -400,7 +432,7 @@ def main():
         press(app.pid, VK_ESCAPE)
         rect = wait(lambda: panel_of(app), 5)
         time.sleep(1.5)
-        check("Esc opens the panel above the page", centred(rect) and shows("7-panel-over-page", mark, rect), str(rect))
+        check("Esc opens the panel above the page", centred(rect) and shows("7-panel-over-page", mark, rect, panel=True), str(rect))
         if packaged:
             entry = login_entry()
             check("the first start turned Start at login on, for this exe", (entry or "").strip('"').lower() == str(exe).lower())
