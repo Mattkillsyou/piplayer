@@ -42,6 +42,9 @@ iconutil -c icns "$iconset" -o dist/icon.icns
 npm run pack -- --platform=darwin "--arch=$cpu" "--electron-version=$electron" --icon=dist/icon.icns \
     --app-bundle-id=com.mattbrown.projection5000.looper
 [ -d "$app" ] || { echo "packaging produced no .app" >&2; exit 1; }
+# Electron's licence and Chromium's notices come out next to the .app, and the disk image holds the .app alone:
+# they go inside it, before the signature seals it.
+cp "dist/$name-darwin-$cpu/LICENSE" "dist/$name-darwin-$cpu/LICENSES.chromium.html" "$app/Contents/Resources/"
 
 # Ad hoc signature over the finished bundle (Apple Silicon refuses unsigned code, and Electron for Intel
 # comes unsigned).
