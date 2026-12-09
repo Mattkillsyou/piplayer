@@ -3,7 +3,8 @@
 // awake and a choice of display, and it shows the one site and nothing else.
 //
 //   LOOPER_URL=http://127.0.0.1:5000/play   another address for the page (tests)
-//   --smoke                                 play the bundled clip twice and exit 0 (1 when it will not play)
+//   --smoke                                 play the bundled clip twice and exit 0 (1 when it will not play; on a
+//                                           Mac also 1 when the kiosk window is not in simple full screen)
 //
 // The rules a test can check with no window open are in lib.js.
 'use strict';
@@ -203,12 +204,22 @@ function retryLater() {
 let ending = false;
 app.on('before-quit', () => { ending = true; });
 
-function open() {
-  win = new BrowserWindow({
+// A Mac goes into simple full screen as the window opens: the option simpleFullscreen alone only says what a later
+// full screen is, and the menu bar and the Dock would stay over the picture.
+function kiosk() {
+  const w = new BrowserWindow({
     ...target().bounds, frame: false, backgroundColor: '#000', kiosk: !MAC, simpleFullscreen: MAC,
     webPreferences: webPreferences(),
   });
-  if (MAC) app.focus({ steal: true }); // launchd starts the app at login without making it the active one
+  if (MAC) {
+    w.setSimpleFullScreen(true);
+    app.focus({ steal: true }); // launchd starts the app at login without making it the active one
+  }
+  return w;
+}
+
+function open() {
+  win = kiosk();
   win.on('close', () => { ending = true; });
   win.on('closed', () => { if (!ending) open(); });
   // While the page will not load the window stays black, and the app tries again every 10 seconds.
@@ -293,8 +304,12 @@ function smokeRun() {
   };
   setTimeout(() => end('the clip had not played twice after 30 seconds'), 30000);
   const w = new BrowserWindow({ width: 640, height: 360, backgroundColor: '#000', webPreferences: webPreferences() });
+  // Then, on a Mac only, the kiosk window as open() opens it, which must be in simple full screen. On Windows the
+  // smoke run never covers the screen.
+  const macKiosk = () => (MAC && !kiosk().isSimpleFullScreen() ? 'the kiosk window is not in simple full screen' : '');
   w.loadFile(page('smoke.html'))
     .then(() => w.webContents.executeJavaScript('played')) // smoke.js: '' once the clip has played twice
+    .then((failure) => failure || macKiosk())
     .then(end, (e) => end(String(e)));
 }
 
