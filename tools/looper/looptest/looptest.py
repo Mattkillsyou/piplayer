@@ -34,9 +34,12 @@ other second of the run (the baseline). A second is out of step when
     only when two can not account for its captures. A picture is one frame that should stay up for
     its seconds;
   - or the half second after its middle comes 42 ms or more later (time lost) or earlier (time
-    jumped, frames left out) than the frame numbers say it should after the half second before;
+    jumped, frames left out) than the frame numbers say it should after the half second before,
+    and 34 ms or more of that is proven: the earliest either half can have come up against the
+    latest the other can;
   - or two frames in a row both come up 50 ms or more off the timeline of the half second before
-    (a stutter the player makes up again inside the half second), each proven 34 ms or more off;
+    (a stutter the player makes up again inside the half second), each proven 34 ms or more off
+    it the same way;
   - or, at a join, a frame number goes backwards.
 
 A frame that is HELD belongs to every join it was still on screen at, however long before it came
@@ -372,7 +375,7 @@ def unseen(at, wide, due):
     """For each capture, the most (ms) a frame first caught by it could have stayed up too long
     without being HELD: the longest run of captures from it that is not yet HELD, by the proof or by
     the estimate, and the frame can have come up any time after the capture before the first of
-    them was taken and gone any time before the one after the last. 50 at a steady 60 captures a
+    them was taken and gone any time before the one after the last. 67 at a steady 60 captures a
     second; what a slower or uneven grab could have missed."""
     out, j, last = [], 0, len(at) - 1
     for i in range(len(at)):
@@ -505,23 +508,32 @@ def analyse(caps, items, loops):
         told = [len(side) >= 3 or any(r["due"] >= still for r in side) for side in sides]
         ref = statistics.median(r["off"] for r in sides[0]) if told[0] else None
         w["shift_ms"] = round(statistics.median(r["off"] for r in sides[1]) - ref, 1) if all(told) else None
-        shift = abs(w["shift_ms"] or 0)
+        # And what the captures prove of it, as a HELD frame's own captures do: the second half's
+        # earliest against the first half's latest, or the other way round, a side's earliest and
+        # latest being the middle ones of its frames'. One estimate, a picture's above all, can be
+        # a whole grab gap out, and the 33 ms allowed must never fail for that.
+        bounds = [[statistics.median(r[k] for r in side) for k in ("early", "late")] if ok else None for side, ok in zip(sides, told)]
+        w["shift_proven_ms"] = round(max(bounds[1][0] - bounds[0][1], bounds[0][0] - bounds[1][1]), 1) if all(told) else None
         # A stutter that is made up again inside the half second never moves the middle one: so
         # also two frames in a row both off the timeline of the half second before, each by 50 ms
-        # at the best estimate and by more than the allowed 33 at the nearest its captures allow.
-        far = [0 if ref is None or abs(r["off"] - ref) < BEHIND or (r["early"] - ref if r["off"] > ref else ref - r["late"]) < PROVEN
+        # at the best estimate and by 34 or more at the nearest its captures and that half's allow.
+        far = [0 if ref is None or abs(r["off"] - ref) < BEHIND or (r["early"] - bounds[0][1] if r["off"] > ref else bounds[0][0] - r["late"]) < PROVEN
                else r["off"] - ref for r in playing[lo:hi]]
         w["lag_ms"] = round(max((min(abs(x), abs(y)) for x, y in zip(far, far[1:]) if x * y > 0), default=0), 1)
-        w["out_ms"] = max([h[2] for h in w["held"]] + [shift if shift >= LIKELY else 0, w["lag_ms"]])
+        w["out_ms"] = max([h[2] for h in w["held"]] + [abs(w["shift_ms"]) if moved(w) else 0, w["lag_ms"]])
         return w
+
+    def moved(w):
+        """The time across the middle is out of step: by the best estimate, and proven."""
+        return w["shift_ms"] is not None and abs(w["shift_ms"]) >= LIKELY and w["shift_proven_ms"] >= PROVEN
 
     def wrong(w):
         return bool(w["out_ms"] or w["back"] or w["black"] or w["unreadable"] or (w["join"] and w["shift_ms"] is None))
 
     def tell(ws):
         over = {k: h[2] for w in ws for k, h in zip(w["ks"], w["held"])}   # a frame two joins both saw counts once
-        shifts = [w["shift_ms"] for w in ws if abs(w["shift_ms"] or 0) >= LIKELY]
-        lags = [w["lag_ms"] for w in ws if w["lag_ms"] and abs(w["shift_ms"] or 0) < LIKELY]   # a stutter that the time lost does not already tell
+        shifts = [w["shift_ms"] for w in ws if moved(w)]
+        lags = [w["lag_ms"] for w in ws if w["lag_ms"] and not moved(w)]   # a stutter that the time lost does not already tell
         parts = [f"{len(over)} frames HELD (worst {max(over.values()):+.0f} ms)"] if over else []
         parts += [f"time lost (+) or jumped (-) at {len(shifts)} (worst {max(shifts, key=abs):+.0f} ms)"] if shifts else []
         parts += [f"two frames in a row {BEHIND:.0f} ms or more off the timeline at {len(lags)} (worst {max(lags):.0f} ms)"] if lags else []
@@ -574,7 +586,7 @@ def analyse(caps, items, loops):
         "recurring": sorted(v for v, n in collections.Counter(r["v"] for r in stuck).items() if n >= max(2, loops / 2)),
         "out_of_order": sum(w["back"] for w in rest), "seconds": len(rest), "out_of_step": len(dirty),
         "worst_out_ms": max((w["out_ms"] for w in rest), default=0),
-        "shifts_ms": [[w["t"], w["shift_ms"]] for w in rest if abs(w["shift_ms"] or 0) >= LIKELY],
+        "shifts_ms": [[w["t"], w["shift_ms"]] for w in rest if moved(w)],
         "captures_per_frame": {str(n): counts[n] for n in sorted(counts)},
     }
     gaps = collections.Counter(round(g) for g in between)
@@ -1402,12 +1414,14 @@ def selfcheck(clips_folder):
         assert late["verdict"] == "INVALID" and "stamps are late" in late["reason"] and late["stamp_fit_ms"][behind] == min(late["stamp_fit_ms"]), late
     # A grabber that takes time over a grab: the picture was taken somewhere in the 16.7 ms before
     # its stamp. A frame up 100 ms is six captures; they prove 83 ms on screen if each is the moment
-    # of its stamp, and only 67 if not, which is not HELD. The time lost fails the join all the same,
-    # the stamp of the capture before is no late stamp, and the grab can hide a longer hold.
+    # of its stamp, and only 67 if not, which is not HELD, and the 67 ms lost across the join are
+    # not proven either. So that run passes, and says what it could have missed: up to 100 ms. The
+    # stamp of the capture before is no late stamp.
     took = [(t, v, 1 / 60) for t, v in play(30, 300, only({(0, 299)}, 6 / 60))]
     quick, wide = clip([c[:2] for c in took], 30, 300, 3), clip(took, 30, 300, 3)
-    assert quick["points"][0]["held"] == [[299, 6, 66.7]] and wide["points"][0]["held"] == [] and wide["verdict"] == "FAIL", (quick, wide)
-    assert "time lost" in wide["reason"] and quick["unseen_ms"] == 66.7 and wide["unseen_ms"] == 100, (quick["reason"], wide["reason"], wide["unseen_ms"])
+    assert quick["verdict"] == "FAIL" and quick["points"][0]["held"] == [[299, 6, 66.7]] and quick["unseen_ms"] == 66.7, quick
+    assert "time lost" in quick["reason"] and quick["points"][0]["shift_proven_ms"] == 50, quick
+    assert wide["verdict"] == "PASS" and wide["points"][0]["held"] == [] and wide["points"][0]["shift_proven_ms"] == 33.3 and wide["unseen_ms"] == 100, wide
     shifted = clip([(later[0], now[1], later[0] - now[0]) for now, later in zip(true, true[1:])], 30, 300, 10)
     assert shifted["verdict"] == "BASELINE DIRTY" and shifted["baseline"]["held"] == 0, shifted
     # gdigrab's captures: each handed on when the next grab starts, with that start as its stamp.
@@ -1456,6 +1470,12 @@ def selfcheck(clips_folder):
     shorter = analyse(show(four, lambda loop, n: 4.8 if n == 1200 else None), four, 3)
     assert shorter["verdict"] == "FAIL" and shorter["points"][3]["shift_ms"] == -200 and shorter["held_at_loop"] == 0, shorter
     assert analyse(show(four, lambda loop, n: 5 + f if n == 1200 else None), four, 3)["verdict"] == "PASS"   # 33 ms more is allowed
+    # So are 33 ms more or fewer on ffmpeg's timer ticks, whose captures come up to 31 ms apart: the
+    # picture's side of the time across a join is its one first capture, a whole gap out at worst,
+    # and what the half second after it proves against it is proven against its latest moment.
+    assert analyse(show(four, lambda loop, n: 5 + f if n == 1200 else None, 4, ticks(0.25)), four, 4)["verdict"] == "PASS"
+    assert analyse(show(four, lambda loop, n: 5 - f if n == 1200 else None, at=ticks(0.75)), four, 3)["verdict"] == "PASS"
+    assert analyse(show(four, lambda loop, n: 5 - f if n == 1200 else None, at=ticks(12.675)), four, 3)["verdict"] == "PASS"
     # The last frame of an item not more than 33 ms long, nothing black between two items.
     ends = analyse(show(four, lambda loop, n: 1 / 60 + 0.1 if n == 899 else None), four, 3)
     assert ends["verdict"] == "FAIL" and ends["points"][1]["held"] == [[899, 7, 100.0]] and "(2>3: 3)" in ends["reason"], ends
