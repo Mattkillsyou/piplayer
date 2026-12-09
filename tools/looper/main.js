@@ -296,8 +296,8 @@ function start() {
   });
 }
 
-// The smoke run: no network, no login item, nothing kept. The exit code is the answer; the reason for a 1
-// goes to stderr, for the log of a build on a Mac that nobody sits at.
+// The smoke run: no network, no login item, and one profile folder that the next smoke run empties. The exit code
+// is the answer; the reason for a 1 goes to stderr, for the log of a build on a Mac that nobody sits at.
 function smokeRun() {
   guard();
   let over = false;
@@ -319,7 +319,10 @@ function smokeRun() {
 }
 
 if (SMOKE) {
-  app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'looper-smoke-')));
+  // One profile folder for every smoke run, emptied first, so that builds do not pile them up in the temporary folder.
+  const dir = path.join(os.tmpdir(), 'looper-smoke');
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} // a smoke run still going holds it: share it
+  app.setPath('userData', dir);
   app.whenReady().then(smokeRun);
 } else if (app.requestSingleInstanceLock()) {
   app.whenReady().then(start);
