@@ -159,11 +159,3 @@ test('macOS reads the LaunchAgent back as written', { skip: process.platform !==
   assert.deepEqual(read, { Label: lib.APP_ID, ProgramArguments: [exe], RunAtLoad: true,
     KeepAlive: { SuccessfulExit: false }, ProcessType: 'Interactive' });
 });
-
-test('--smoke is the smoke run, from source and packaged, and nothing that only looks like it', () => {
-  assert.equal(lib.smoke(['C:\\Programs\\Projection5000 Looper\\Projection5000 Looper.exe', '--smoke']), true);
-  assert.equal(lib.smoke(['C:\\looper-electron\\v45.6.1\\electron.exe', 'C:\\looper\\tools\\looper', '--smoke']), true);
-  assert.equal(lib.smoke(['/Applications/Projection5000 Looper.app/Contents/MacOS/Projection5000 Looper']), false);
-  assert.equal(lib.smoke(['electron', '.', '--smoke-test']), false);
-  assert.equal(lib.smoke(['electron', '.', '--user-data-dir=/tmp/--smoke']), false);
-});

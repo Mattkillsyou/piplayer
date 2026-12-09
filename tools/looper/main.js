@@ -15,7 +15,7 @@ const path = require('path');
 const lib = require('./lib');
 
 const HOME = new URL(process.env.LOOPER_URL || 'https://projection5000.com/play');
-const SMOKE = lib.smoke(process.argv);
+const SMOKE = process.argv.includes('--smoke');
 const MAC = process.platform === 'darwin';
 const allowed = (url) => lib.allowed(url, HOME.origin, __dirname);
 const page = (name) => path.join(__dirname, name);

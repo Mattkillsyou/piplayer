@@ -83,10 +83,4 @@ function launchAgent(exe) {
 `;
 }
 
-// The smoke run: --smoke among the arguments, wherever Electron puts them (after the exe when packaged,
-// after the app's folder from source).
-function smoke(argv) {
-  return argv.includes('--smoke');
-}
-
-module.exports = { APP_ID, ownPage, allowed, hostRules, readSettings, pickDisplay, displayList, launchAgent, smoke };
+module.exports = { APP_ID, ownPage, allowed, hostRules, readSettings, pickDisplay, displayList, launchAgent };
