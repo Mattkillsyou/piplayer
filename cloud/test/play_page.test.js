@@ -305,7 +305,8 @@ describe("play-sw.js", () => {
   });
 
   it("a failure or another status gives the stored copy, and stores nothing", async () => {
-    for (const net of [async () => { throw new TypeError("offline"); }, async () => page("broken", 500), async () => page("gone", 404), async () => Response.redirect("https://projection5000.com/setup", 303)]) {
+    for (const net of [async () => { throw new TypeError("offline"); }, async () => page("broken", 500), async () => page("gone", 404), async () => page("partial", 206),
+      async () => Response.redirect("https://projection5000.com/setup", 303)]) {
       const w = await worker(net);
       w.kept.set("/play", page("stored"));
       expect(await (await w.ask("/play")).text()).toBe("stored");
@@ -336,6 +337,54 @@ describe("play-sw.js", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(w.cache.put).not.toHaveBeenCalled();
     expect(await w.kept.get("/play").text()).toBe("stored");
+  });
+
+  // A 200 whose body comes in part: `cut` breaks the connection off, `end` finishes the body.
+  const partly = () => {
+    let body;
+    const res = new Response(new ReadableStream({ start: (c) => { body = c; c.enqueue(new TextEncoder().encode("half of ")); } }), { status: 200 });
+    return { res, cut: () => body.error(new TypeError("connection reset")), end: () => { body.enqueue(new TextEncoder().encode("it")); body.close(); } };
+  };
+
+  it("a 200 whose body breaks off gives the stored copy, and stores nothing", async () => {
+    const net = partly();
+    const w = await worker(async () => net.res);
+    w.kept.set("/static/play.js", page("stored"));
+    const got = w.ask("/static/play.js");
+    net.cut();
+    expect(await (await got).text()).toBe("stored");
+    expect(w.cache.put).not.toHaveBeenCalled();
+  });
+
+  it("a 200 whose body is not in after 3 seconds gives the stored copy; the body that comes later is not stored", async () => {
+    vi.useFakeTimers();
+    const net = partly();
+    const w = await worker(async () => net.res);
+    w.kept.set("/static/play.js", page("stored"));
+    let got = null;
+    w.ask("/static/play.js").then((res) => { got = res; });
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(got).toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await got.text()).toBe("stored");
+    net.end();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(w.cache.put).not.toHaveBeenCalled();
+  });
+
+  it("a 200 whose body is in within 3 seconds is stored whole and returned whole", async () => {
+    vi.useFakeTimers();
+    const net = partly();
+    const w = await worker(async () => net.res);
+    w.kept.set("/static/play.js", page("stored"));
+    let got = null;
+    w.ask("/static/play.js").then((res) => { got = res; });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(got).toBeNull(); // the headers alone are no answer yet
+    net.end();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await got.text()).toBe("half of it");
+    expect(await w.kept.get("/static/play.js").text()).toBe("half of it");
   });
 
   it("after 3 seconds with nothing stored it goes on waiting for the network", async () => {

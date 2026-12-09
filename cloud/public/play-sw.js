@@ -29,10 +29,13 @@ self.addEventListener('activate', function (e) {
   ]));
 });
 
-// The network first: a 200 within 3 seconds is stored and returned. A failure, another status or
-// the 3 seconds passing gives the stored copy when there is one, else whatever the network says.
+// The network first: a 200 whose body is in within 3 seconds is stored and returned. A failure
+// (a body that breaks off too), another status or the 3 seconds passing gives the stored copy when
+// there is one, else whatever the network says.
 function answer(request, path) {
-  var net = fetch(request);
+  var net = fetch(request).then(function (res) {
+    return res.status === 200 ? res.clone().arrayBuffer().then(function () { return res; }) : res;
+  });
   net.catch(function () {}); // a failure that comes after the stored copy went out is nobody's
   var patience = new Promise(function (done) { setTimeout(done, 3000); });
   return caches.open(CACHE).then(function (cache) {
