@@ -26,14 +26,17 @@ order given, as one playlist that `run` puts on the console itself (see `console
 What is judged. The second around every join (half a second either side) and, the same way, every
 other second of the run (the baseline). A second is out of step when
 
-  - a frame in it is HELD: its own captures prove it stayed up more than 33 ms longer than it
-    should, and the best estimate from the captures either side of it says 42 ms or more. At a
-    steady 60 captures a second that is exactly a run 3 or more captures over. A picture is one
-    frame that should stay up for its seconds;
+  - a frame in it is HELD: its own captures prove it stayed up 34 ms or more longer than it
+    should (two refreshes, 33 ms, are allowed, and 1 ms more for a display a little under 60 Hz),
+    and the best estimate from the captures either side of it says 42 ms or more. At a steady 60
+    captures a second that is exactly a run 4 or more captures over: a grab whose captures are as
+    far apart as the refreshes can not tell two refreshes too many from three, so a frame is HELD
+    only when two can not account for its captures. A picture is one frame that should stay up for
+    its seconds;
   - or the half second after its middle comes 42 ms or more later (time lost) or earlier (time
     jumped, frames left out) than the frame numbers say it should after the half second before;
   - or two frames in a row both come up 50 ms or more off the timeline of the half second before
-    (a stutter the player makes up again inside the half second), each proven more than 33 ms off;
+    (a stutter the player makes up again inside the half second), each proven 34 ms or more off;
   - or, at a join, a frame number goes backwards.
 
 A frame that is HELD belongs to every join it was still on screen at, however long before it came
@@ -121,7 +124,7 @@ QUIET = 20                   # percent of the CPUs busy above which a run waits 
 
 # The judging, in ms. STEP is one capture at the 60 a second the plan asks of the grab.
 STEP = 1000 / 60
-PROVEN = 2 * STEP - 1        # HELD: the frame's own captures span this much more than its time (33 ms, less 1 for the stamps),
+PROVEN = 2 * STEP + 1        # HELD: the frame's own captures span this much more than its time (the 33 ms allowed, and 1 to spare),
 LIKELY = 2.5 * STEP          # and the best estimate of its time on screen is this much over. Also how far a second may be out of step.
 BEHIND = 3 * STEP            # two frames in a row this far off the timeline of the half second before are out of step too (50 ms)
 SURE = 100                   # PASS: at every join the grab must be sure of seeing a frame up this much too long
@@ -911,7 +914,7 @@ def grabcheck(seconds, full):
             worst[second] = max(worst[second], ms)
         print(f"{fps} fps clip: a frame up to {max(worst.values()):.0f} ms too long could go unseen; "
               f"sure of seeing one {SURE} ms too long, as a PASS needs, in {sum(v <= SURE for v in worst.values())} of {len(worst)} seconds")
-    print("(a steady 60 a second could miss one up to 50 ms too long. This is the screen as it stood: while a clip plays the grab can be slower,"
+    print("(a steady 60 a second could miss one up to 67 ms too long. This is the screen as it stood: while a clip plays the grab can be slower,"
           " and every run's summary line says what it could have missed.)")
 
 
@@ -1288,7 +1291,7 @@ def selfcheck(clips_folder):
     clean = clip(play(30, 300), 30, 300, 3)
     assert clean["verdict"] == "PASS" and clean["loop_points"] == 2 and clean["baseline"]["held"] == 0, clean
     assert clean["points"][0]["gap_ms"] == 0 and clean["points"][0]["missing"] == [] and clean["grabs_per_s"] == 60, clean
-    assert clean["unseen_ms"] == 50 and clean["points"][0]["shift_ms"] == 0 and clean["baseline"]["seconds"] == 27, clean
+    assert clean["unseen_ms"] == 66.7 and clean["points"][0]["shift_ms"] == 0 and clean["baseline"]["seconds"] == 27, clean
     hold = clip(play(30, 300, only({(0, 299)}, 8 / 60)), 30, 300, 3)                # six captures too long
     assert hold["verdict"] == "FAIL" and hold["points"][0]["held"] == [[299, 8, 100.0]] and hold["points"][0]["excess_ms"] == 100, hold
     assert hold["points"][0]["shift_ms"] == 100 and hold["points"][1]["held"] == [], hold
@@ -1374,10 +1377,15 @@ def selfcheck(clips_folder):
     slow_hold = clip(play(30, 300, only({(0, 299)}, 14 / 60))[::3], 30, 300, 3)
     assert slow_hold["verdict"] == "FAIL" and slow_hold["points"][0]["held"][0][0] == 299, slow_hold
     # 60 fps from a clock that is not the display's: a frame seen twice or not at all is normal,
-    # a frame up for four captures' time is not.
+    # a frame up for five captures' time is not.
     assert verdict(60, 600, at=steady(59.9)) == "PASS"
-    fast = clip(play(60, 600, only({(1, 0)}, 4 / 60), at=steady(59.9)), 60, 600, 3)
-    assert fast["verdict"] == "FAIL" and fast["points"][0]["held"][0][:2] == [0, 4], fast
+    fast = clip(play(60, 600, only({(1, 0)}, 5 / 60), at=steady(59.9)), 60, 600, 3)
+    assert fast["verdict"] == "FAIL" and fast["points"][0]["held"][0][:2] == [0, 5], fast
+    # Two refreshes too many seen in five captures: a grab a little uneven fits a fifth capture into
+    # four refreshes (here the one after the last frame comes 0.5 ms early). Still the 33 ms allowed.
+    fifth = [(i + 0.02) / 60 - 0.0005 * (i % 600 == 31) for i in range(2000)]
+    allowed = clip(play(30, 300, lambda loop, n: 2 * f if n == 299 and loop < 2 else 0 if loop and n == 0 else None, at=fifth), 30, 300, 3)
+    assert allowed["verdict"] == "PASS" and [p["runs"][7][:2] for p in allowed["points"]] == [[299, 5]] * 2, allowed
 
     # The stamps. A grab that is slow and uneven (16 to 62 ms from one capture to the next, as a
     # machine with no graphics card gives) on a loop with nothing wrong. With each capture's own
@@ -1393,13 +1401,13 @@ def selfcheck(clips_folder):
         late = clip([(later[0], now[1]) for now, later in zip(true, true[behind:])], 30, 300, 10)
         assert late["verdict"] == "INVALID" and "stamps are late" in late["reason"] and late["stamp_fit_ms"][behind] == min(late["stamp_fit_ms"]), late
     # A grabber that takes time over a grab: the picture was taken somewhere in the 16.7 ms before
-    # its stamp. A frame up 83 ms is five captures; they prove 67 ms on screen if each is the moment
-    # of its stamp, and only 50 if not, which is not HELD. The time lost fails the join all the same,
+    # its stamp. A frame up 100 ms is six captures; they prove 83 ms on screen if each is the moment
+    # of its stamp, and only 67 if not, which is not HELD. The time lost fails the join all the same,
     # the stamp of the capture before is no late stamp, and the grab can hide a longer hold.
-    took = [(t, v, 1 / 60) for t, v in play(30, 300, only({(0, 299)}, 5 / 60))]
+    took = [(t, v, 1 / 60) for t, v in play(30, 300, only({(0, 299)}, 6 / 60))]
     quick, wide = clip([c[:2] for c in took], 30, 300, 3), clip(took, 30, 300, 3)
-    assert quick["points"][0]["held"] == [[299, 5, 50.0]] and wide["points"][0]["held"] == [] and wide["verdict"] == "FAIL", (quick, wide)
-    assert "time lost" in wide["reason"] and quick["unseen_ms"] == 50 and wide["unseen_ms"] == 83.3, (quick["reason"], wide["reason"], wide["unseen_ms"])
+    assert quick["points"][0]["held"] == [[299, 6, 66.7]] and wide["points"][0]["held"] == [] and wide["verdict"] == "FAIL", (quick, wide)
+    assert "time lost" in wide["reason"] and quick["unseen_ms"] == 66.7 and wide["unseen_ms"] == 100, (quick["reason"], wide["reason"], wide["unseen_ms"])
     shifted = clip([(later[0], now[1], later[0] - now[0]) for now, later in zip(true, true[1:])], 30, 300, 10)
     assert shifted["verdict"] == "BASELINE DIRTY" and shifted["baseline"]["held"] == 0, shifted
     # gdigrab's captures: each handed on when the next grab starts, with that start as its stamp.
@@ -1436,7 +1444,7 @@ def selfcheck(clips_folder):
     assert (order.frames, order.place(1200, 0), order.place(0, 1200), order.part(1201), order.part(2402)) == (1201, -1, 1201, 4, 8)
     assert round(order.length) == 35000 and round(order.time(1201 + 300)) == 45000 and order.span[3] == (order.when[1200], order.length)
     whole = analyse(show(four), four, 3)
-    assert whole["verdict"] == "PASS" and whole["loop_points"] == 11 and whole["unseen_ms"] == 50 and whole["baseline"]["held"] == 0, whole
+    assert whole["verdict"] == "PASS" and whole["loop_points"] == 11 and whole["unseen_ms"] == 66.7 and whole["baseline"]["held"] == 0, whole
     assert [(p["from"], p["to"], p["last_frame"], p["first_frame"], p["shift_ms"]) for p in whole["points"][:4]] == [
         (1, 2, 299, 300, 0), (2, 3, 899, 900, 0), (3, 4, 1199, 1200, 0), (4, 1, 1200, 0, 0)], whole["points"][:4]
     assert analyse(show(four), four, 4)["verdict"] == "INVALID"                         # four times round asked, three played
@@ -1475,7 +1483,7 @@ def selfcheck(clips_folder):
     line = summary({"verdict": "PASS", "page": {"points": logged}})
     assert "not the screen" in line and "over by at least -2..+4 ms" in line and "last frame -" not in line, line
     line = summary(dict(clean, grabber="ddagrab"))
-    assert "sure to see a hold of 50 ms or more and black longer than 17 ms at every join; under 30 times round, so this PASS does not count" in line, line
+    assert "sure to see a hold of 67 ms or more and black longer than 17 ms at every join; under 30 times round, so this PASS does not count" in line, line
     print("reader, scaled row and analyser: ok")
 
     # The grab's stamps, with made-up frames in place of the screen: eight numbered strips go into
