@@ -268,6 +268,7 @@
   let sound = !!looper; // a browser is silent until the Start click
   let lag = 0;          // ms from an animation frame's timestamp to the display, by the latest frame presented
   let starts = {};      // sha256 -> the head starts that file's last five starts would have needed, ms
+  const tails = {};     // sha256 -> where its picture ends, as its frames have shown it (media seconds)
   let due = 0;          // when what is on screen ends, on the clock of animation frame timestamps
   let armed = false;    // that end is under half a second away: the head start is set and the swap watched for
   let kicked = false;   // the head start's moment has come
@@ -327,7 +328,15 @@
           }
         }
         if (c === on) {
-          const end = c.seconds ? Math.min(v.duration, s.first + c.seconds) : v.duration;
+          // `duration` is the end of the longest track: a sound that runs on past the last frame
+          // would hold that frame at every loop point. So every frame on screen says when the one
+          // after it is due (its time plus the step from the frame before; s.prev is undefined or
+          // later than this one when there is no frame before), and once the file has played to its
+          // end, the latest of those is where the picture ends.
+          const sha = c.item.sha256;
+          if (m.mediaTime > s.prev) tails[sha] = Math.max(tails[sha] || 0, 2 * m.mediaTime - s.prev);
+          s.prev = m.mediaTime;
+          const end = Math.min(v.duration, c.seconds ? s.first + c.seconds : Infinity, whole.has(sha) ? tails[sha] : Infinity);
           const left = (end - m.mediaTime) * 1000; // ms from this frame's coming up to the end
           if (left <= 500) aim(now + left);
         }
