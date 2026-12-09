@@ -42,8 +42,9 @@ other second of the run (the baseline). A second is out of step when
     it the same way;
   - or, at a join, a frame number goes backwards.
 
-A frame that is HELD belongs to every join it was still on screen at, however long before it came
-up, and a join across which the time can not be worked out is not clean.
+A frame that is HELD belongs to every second it was on screen in, however long before it came up
+(to a join's first: the other seconds do not count it again), and a join across which the time can
+not be worked out is not clean.
 
 Verdicts. PASS: no black or unreadable capture during playback, no join out of step, and the grab
 fine enough at every join to be sure of seeing a frame up 100 ms too long. FAIL: a join shows
@@ -482,10 +483,11 @@ def analyse(caps, items, loops):
         """What was seen in the `half` seconds either side of time c."""
         lo, mid, hi = (bisect.bisect_left(starts, x) for x in (c - half, c, c + half))
         i, j = bisect.bisect_left(at, c - half), bisect.bisect_left(at, c + half)
-        # The frame on screen as the window opens is in it, however long ago it came up.
+        # The frame on screen as the window opens is in it, however long ago it came up: in every
+        # second alike, or a stall elsewhere would be less likely to show in a second than at a join.
         on = [r for r in playing[max(lo - 1, 0):lo] if r["start"] + r["ms"] / 1000 > c - half]
         here = on + playing[lo:hi]
-        mine = [r for r in (here if join else playing[lo:hi]) if r["held"] and (join or r["k"] not in taken)]
+        mine = [r for r in here if r["held"] and (join or r["k"] not in taken)]
         if join:
             taken.update(r["k"] for r in mine)
         # What a hold here could hide: for a picture the bound from its own first capture, for the
@@ -1313,6 +1315,11 @@ def selfcheck(clips_folder):
     assert middle["verdict"] == "PASS, BASELINE DIRTY" and middle["baseline"]["held"] == 1 and middle["baseline"]["held_at"][0][1:] == [150, 100.0], middle
     again = clip(play(30, 300, lambda loop, n: 8 / 60 if n == 150 else None), 30, 300, 3)   # the same frame every time: the clip or the player
     assert middle["baseline"]["recurring"] == [] and again["baseline"]["recurring"] == [150] and "frames [150]" in again["reason"], again
+    # A stall still on screen as the next second opens is out of step in that second too, as one
+    # still on screen as a join's second opens is at the join: else the joins catch more of the
+    # machine's own stalls than the seconds they are weighed against, and stand out by luck.
+    across = clip(play(30, 300, only({(1, 164)}, 8 / 60)), 30, 300, 3)
+    assert across["baseline"]["out_of_step"] == 2 and across["baseline"]["held"] == 1 and middle["baseline"]["out_of_step"] == 1, across
     assert verdict(30, 300, only({(0, 1)}, 5 / 30)) == "PASS"                       # the clip getting going is not the baseline
     assert verdict(30, 300, loops=4) == "PASS" and clip(play(30, 300), 30, 300, 4)["verdict"] == "INVALID"   # four loops asked, three played
     assert clip([(i / 60, BLACK) for i in range(50)], 30, 300, 3)["verdict"] == "INVALID"
