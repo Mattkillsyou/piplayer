@@ -9,8 +9,8 @@
 //                 last one shorter), <sha256>:ok is true once the whole file passed its check
 //
 // In the desktop app (tools/looper) window.looper exists: sound is on at once, and the app sees to
-// full screen and to a screen that stays awake. A plain browser gives those for one click, so there
-// is a Start button. Kept within what Chrome 102 runs.
+// full screen and to a screen that stays awake. A plain browser gives sound and full screen for one
+// click, so there is a Start button. Kept within what Chrome 102 runs.
 (function () {
   'use strict';
 
@@ -825,16 +825,18 @@
     idleName.textContent = nameNow();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     if (!looper) {
-      // One click gives sound, full screen and a screen that stays awake. Leaving full screen (Esc)
-      // brings the button back; the sound stays. After a reload with no click it plays silent.
+      // The screen stays awake from the start: that needs no click. One click gives sound and full
+      // screen. Leaving full screen (Esc) brings the button back; the sound stays. After a reload
+      // with no click it plays silent.
       const awake = () => {
         if (navigator.wakeLock && document.visibilityState === 'visible') navigator.wakeLock.request('screen').catch(() => {});
       };
+      awake();
+      document.addEventListener('visibilitychange', awake); // the browser lets go of the lock whenever the page is hidden
       startButton.addEventListener('click', () => {
         soundOn();
         if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
-        awake();
-        document.addEventListener('visibilitychange', awake); // the browser lets go of the lock whenever the page is hidden
+        awake(); // in case the first was refused
         startButton.hidden = true;
       });
       document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) startButton.hidden = false; });
