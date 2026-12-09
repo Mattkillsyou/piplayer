@@ -287,7 +287,14 @@
   slots.forEach((s) => {
     const v = s.v;
     const cueOf = () => (up && up.s === s ? up : on && on.s === s ? on : null);
-    v.addEventListener('error', () => { if (cueOf()) spoiled(cueOf()); });
+    // An error counts against a cue only while the element holds that cue's file: one that comes in
+    // while a new file is being read for the element belongs to what it held before. Either way the
+    // element holds nothing worth going back to.
+    v.addEventListener('error', () => {
+      const c = s.sha && cueOf();
+      s.sha = null;
+      if (c) spoiled(c);
+    });
     // A video swapped out as it ends can still deliver its `ended` afterwards: that one is no loop point.
     v.addEventListener('ended', () => { if (on && on.s === s) loopPoint(); });
     v.addEventListener('timeupdate', () => { if (on && on.s === s && on.seconds && v.currentTime >= (s.first || 0) + on.seconds) loopPoint(); });
@@ -424,9 +431,11 @@
     });
   }
 
-  // What is on screen is over. When what comes next is not ready the swap waits until it is, and
-  // what is on screen stays up meanwhile: nothing goes black at a loop point.
-  function loopPoint() {
+  // What is on screen is over (`cutting`: taken off before its end). When what comes next is not
+  // ready the swap waits until it is, and what is on screen stays up meanwhile: nothing goes black at
+  // a loop point.
+  function loopPoint(cutting) {
+    if (on && !cutting) whole.add(on.item.sha256);
     if (up && up.ready) return swap();
     if (late) return;
     late = true;
@@ -501,7 +510,7 @@
   function cut() {
     armed = kicked = false;
     clearTimeout(headStart);
-    loopPoint();
+    loopPoint(true);
   }
 
   // Nothing to play: an empty stage, and the idle screen.
@@ -527,6 +536,7 @@
 
   const ok = new Set();         // sha256 of every file stored whole and checked
   let unplayable = new Set();   // sha256 of what would not play since the playlist on screen came up
+  const whole = new Set();      // sha256 of what has played to its end since its last error, in this page life
   const playable = (it) => ok.has(it.sha256) && !unplayable.has(it.sha256);
 
   // Cues the item that follows index `from`, going round; `now` goes to it at once. With nothing
@@ -539,12 +549,16 @@
   }
 
   // A file that will not play: its element raised `error`, it could not be read, or it never got
-  // ready. It is passed over, and named in sync_error, until the playlist changes or the page reloads.
+  // ready. One that has played to its end since its last error gets one more try, read afresh into
+  // a new element: a crash of the browser's graphics process breaks a healthy file just so, and a
+  // reload plays it again. Otherwise it is passed over, and named in sync_error, until the playlist
+  // changes or the page reloads; so a file that breaks every time cannot loop.
   function spoiled(c) {
     if (c !== on && c !== up) return;
-    if (c.s) c.s.sha = null; // its video holds nothing worth going back to
-    unplayable.add(c.item.sha256);
-    advance(c.index, c === on);
+    const sha = c.item.sha256, again = whole.delete(sha);
+    slots.forEach((s) => { if (s.sha === sha) s.sha = null; }); // no element that holds it is worth going back to
+    if (!again) unplayable.add(sha);
+    advance(again ? c.index - 1 : c.index, c === on);
   }
 
   // ---- files: fetch, check, switch -------------------------------------------------------------------
