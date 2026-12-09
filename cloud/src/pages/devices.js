@@ -818,7 +818,7 @@ ${!devices.length
 // A change made on one projector's card lands back on that card (deviceRow's id): on a phone each
 // projector is a few screens tall, and every change used to start the scroll again from the top.
 // app.js moves the change's notice into the card. A new or deleted projector, the fleet update and
-// a hand-over's notice still land at the top.
+// a Pi's hand-over notice still land at the top.
 const cardUrl = (id) => `/devices#device-${id}`;
 
 // A manual addition belongs to whoever adds it (an admin's too: an ownerless projector would
@@ -1152,7 +1152,8 @@ async function devicesSetProjector(ctx) {
 // goes (accounts.reassignDevice: playlist and group cleared, schedule rules deleted), so it never
 // plays the old account's content; its tunnel's Access list becomes the new account's operators.
 // A computer's new token can go nowhere (no Token / install, no card to flash), so its notice
-// says what is left: delete the card and add the computer again.
+// says what is left: delete the card and add the computer again. It lands on that card, the one
+// "this card" names (the admin sees every card).
 async function devicesSetOwner(ctx) {
   auth.requireRole(ctx, "admin");
   const deviceId = idParam(ctx.params.device_id, "device_id");
@@ -1171,9 +1172,9 @@ async function devicesSetOwner(ctx) {
   if (tunnelError) return auth.flashRedirect(ctx, "/devices", `Owner changed and the projector signed out. ${tunnelError}`, "error");
   if (accessError) return auth.flashRedirect(ctx, "/devices", `Owner changed, but the camera access list could not be updated: ${accessError}. Click Recreate tunnel to try again.`, "error");
   if (moved.content_changed) {
-    return auth.flashRedirect(ctx, "/devices", kind === "computer"
-      ? "Owner changed. The computer is signed out: delete this card and add the computer again from its sign-in screen."
-      : `Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).`);
+    return kind === "computer"
+      ? auth.flashRedirect(ctx, cardUrl(deviceId), "Owner changed. The computer is signed out: delete this card and add the computer again from its sign-in screen.")
+      : auth.flashRedirect(ctx, "/devices", `Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).`);
   }
   return redirect(cardUrl(deviceId));
 }

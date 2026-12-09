@@ -443,20 +443,21 @@ describe("the Devices page for a computer", () => {
     expect(await detail(await sync(pc), 401)).toBe("Invalid device token");
   });
 
-  // An admin takes the editor's row into the admin's own account: the notice that follows, and the old token is dead.
-  const handOver = async (d) => {
+  // An admin takes the editor's row into the admin's own account: where the answer lands, the notice that follows, and the old token is dead.
+  const handOver = async (d, lands) => {
     const res = await post(r.admin, `/devices/${d.id}/owner`, { owner_id: String(r.ids.admin) });
-    expect([res.status, res.headers.get("location")]).toEqual([303, "/devices"]);
+    expect([res.status, res.headers.get("location")]).toEqual([303, lands]);
     expect(await detail(await sync(d), 401)).toBe("Invalid device token");
     return banner(r.admin, "ok");
   };
 
-  it("a computer handed to another account: the notice says what is left to do, delete the card and add the computer again", async () => {
-    expect(await handOver(await computer("Foyer screen"))).toBe("Owner changed. The computer is signed out: delete this card and add the computer again from its sign-in screen.");
+  it("a computer handed to another account: the notice says what is left to do, delete the card and add the computer again, and lands on that card", async () => {
+    const pc = await computer("Foyer screen");
+    expect(await handOver(pc, `/devices#device-${pc.id}`)).toBe("Owner changed. The computer is signed out: delete this card and add the computer again from its sign-in screen.");
   });
 
-  it("a Pi handed to another account: the notice is what it was", async () => {
-    expect(await handOver(await device("foyer-pi", "Foyer Pi")))
+  it("a Pi handed to another account: the notice is what it was, at the top of the page", async () => {
+    expect(await handOver(await device("foyer-pi", "Foyer Pi"), "/devices"))
       .toBe("Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).");
   });
 
