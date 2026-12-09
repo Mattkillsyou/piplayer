@@ -235,16 +235,29 @@
 
   // Every call carries the computer's own token, never the console's cookie, and is never answered
   // from a cache. `read` takes what it needs from the response, and what it leaves is not downloaded
-  // (a 200 with a whole file in it, where a piece was asked for); `patience` (ms) ends a call that hangs.
+  // (a 200 with a whole file in it, where a piece was asked for). A call that hears nothing for
+  // `patience` ms (25 seconds unless said) is ended; `read` is handed `alive`, for every part of a
+  // body that comes in.
   function api(path, init, read, patience) {
     const stop = new AbortController();
-    const timer = setTimeout(() => stop.abort(), patience || 25000);
+    let timer;
+    const alive = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stop.abort(), patience || 25000);
+    };
+    alive();
     return fetch('/api/' + path, Object.assign({ cache: 'no-store', credentials: 'omit', signal: stop.signal }, init,
       { headers: Object.assign({ Authorization: 'Bearer ' + device.token }, init && init.headers) }))
-      .then(read).finally(() => {
+      .then((res) => read(res, alive)).finally(() => {
         clearTimeout(timer);
         stop.abort();
       });
+  }
+
+  // A body as a Blob of its type, read as it comes in, with `alive` called for every part.
+  function body(res, alive) {
+    const pass = new TransformStream({ transform: (part, out) => { alive(); out.enqueue(part); } });
+    return new Response(res.body.pipeThrough(pass), { headers: { 'Content-Type': res.headers.get('Content-Type') || '' } }).blob();
   }
 
   // ---- the stage -------------------------------------------------------------------------------------
@@ -661,9 +674,11 @@
     const all = ranges(item.size_bytes);
     for (const i of lacks) {
       const [a, b] = all[i];
-      // The page's own origin, never the manifest's url: in dev that names another origin, which the CSP refuses.
+      // The page's own origin, never the manifest's url: in dev that names another origin, which the CSP
+      // refuses. A piece is ended only when it has stood still for a minute: on a slow link it may
+      // take as long as it needs.
       const got = await api('media/' + encodeURIComponent(item.filename), { headers: { Range: 'bytes=' + a + '-' + b } },
-        (res) => Promise.resolve(res.status === 206 && res.blob()).then((blob) => ({ status: res.status, blob })), 600000).catch(() => ({ status: 0 }));
+        (res, alive) => Promise.resolve(res.status === 206 && body(res, alive)).then((blob) => ({ status: res.status, blob })), 60000).catch(() => ({ status: 0 }));
       const end = pieceEnd(got.status, got.blob ? got.blob.size : 0, b - a + 1);
       if (end !== 'store') return end;
       if (!(await write((s) => s.put(got.blob, item.sha256 + ':' + i)))) return 'space';
