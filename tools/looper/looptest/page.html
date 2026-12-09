@@ -9,8 +9,10 @@
 // The loop methods under test (main.js passes ?method, ?loops, ?fps, ?frames, ?trigger, ?lead).
 // The clip is fetched whole and played from a Blob URL, as the real player page will play it.
 // Every frame the video on top presents is logged from requestVideoFrameCallback, and for dual
-// when each swap reaches the display; when the last play-through ends the page works out the gap
-// at every loop point from that log and posts the result to main.js. Kept within Chrome 102.
+// when each swap was made and which display refresh it was asked for (a schedule: the page never
+// sees when a swap reached the display, only the screen grab does); when the last play-through
+// ends the page works out the gap at every loop point from that log and posts the result to
+// main.js. Kept within Chrome 102.
 (function () {
   'use strict';
   var q = new URLSearchParams(location.search);
@@ -24,8 +26,8 @@
   var lastTime = (frames - 1) / fps; // media time of the last frame, counted from the first
   var t0 = null;     // media time of the first frame: Chrome 116 does not start a clip with B-frames at 0
   var passes = [[]]; // per play-through: [media time less t0, expected display time, presentation time] of every frame presented
-  var swaps = [];    // dual, per swap: when it was made, when it reached the display, how far in the incoming video was
-  var lag = 0;       // ms from an animation frame's timestamp to the display, by the latest frame presented
+  var swaps = [];    // dual, per swap: when it was made, the refresh it was asked for, how far in the incoming video was
+  var lag = 0;       // ms from an animation frame's timestamp to its refresh, as the latest frame presented was scheduled
   var starts = [];   // dual: ms each video took to get going
   var active;        // the video on screen
   var onFrame = null, onPass = null, onStart = null, finished = false;
@@ -71,7 +73,8 @@
     // At the loop point it comes to the top playing, and the other goes back to its first frame
     // to wait its turn. `wait` (the hitch control) makes everything at a loop point that many ms
     // late; `hold` (the lateswap control) only the swap, so the waiting video starts on time and
-    // plays on underneath: the last frame stays up, then the picture jumps, and no time is lost.
+    // plays on underneath: the last frame stays up, then the picture jumps. In Electron 45 the
+    // uncovered video also takes a moment to show frames again: a late swap plus a small stall.
     dual: function (url, wait, hold) {
       var standby = video(url);
       active = video(url);
@@ -85,12 +88,13 @@
       }
 
       // `ts` is the timestamp of the animation frame the swap is made in. Made outside one, it
-      // goes to the display with the next. What the incoming video has played by now was played
-      // silent and underneath: that much of the start of its sound is cut.
+      // goes with the next. Either way ts + lag is the refresh it was asked for, not the one it
+      // reached the display at. What the incoming video has played by now was played silent and
+      // underneath: that much of the start of its sound is cut.
       function swap(ts) {
         start(standby);
         var prev = active, s = { made: performance.now(), cutMs: ms(standby.currentTime * 1000) };
-        if (ts) s.shown = ts + lag; else requestAnimationFrame(function (t) { s.shown = t + lag; });
+        if (ts) s.asked = ts + lag; else requestAnimationFrame(function (t) { s.asked = t + lag; });
         active = standby;
         standby = prev;
         swaps.push(s);
@@ -179,11 +183,14 @@
     lateswap: function (url) { methods.dual(url, 0, 150); }
   };
 
-  // The second instrument: the same loop point measurements as the screen recording, from the
-  // frame log. A step from one presented frame to the next should take as long on the display as
-  // it does in media time; `excess` is how much longer it took (time lost), or shorter (time
-  // jumped). `last` is how much longer than its own time the last frame before the loop point
-  // stayed up: until the swap reached the display, or with one video until the next frame did.
+  // The page's own log of the loop points, beside the screen recording but no second reading of
+  // it: every time here is one the page scheduled or asked for. A step from one presented frame
+  // to the next should take as long as it does in media time; `excess` is how much longer it took
+  // (time lost), or shorter (time jumped). `lastAtLeast` is a floor on how much longer than its
+  // own time the last frame before the loop point stayed up: a swap is on screen no sooner than it
+  // was made and no sooner than the refresh it was asked for; with one video, no sooner than the
+  // next frame's refresh. `firstLogged` is the first frame logged after the loop point: for dual
+  // never frame 0, which was already up on the waiting video.
   function ms(x) { return Math.round(x * 10) / 10; }
 
   function finish(error) {
@@ -197,12 +204,12 @@
         b = passes[k][0];
         s = swaps[k - 1];
         points.push({
-          last: Math.round(a[0] * fps), first: Math.round(b[0] * fps),
+          last: Math.round(a[0] * fps), firstLogged: Math.round(b[0] * fps),
           gapMs: ms(b[1] - a[1]),
           excessMs: ms(b[1] - a[1] - (lastTime + f - a[0] + b[0]) * 1000),
-          lastMs: ms((s && s.shown || b[1]) - a[1] - f * 1000),
-          nearMs: 0, // the worst single step in the half second either side
-          swap: s && { madeMs: ms(s.made - a[1]), shownMs: ms(s.shown - a[1]), cutMs: s.cutMs },
+          lastAtLeastMs: ms((s ? Math.max(s.asked || 0, s.made) : b[1]) - a[1] - f * 1000),
+          nearMs: 0, // the largest single step either way in the half second either side: + late, - early
+          swap: s && { madeMs: ms(s.made - a[1]), askedMs: ms(s.asked - a[1]), cutMs: s.cutMs },
           frames: passes[k - 1].slice(-4).concat(passes[k].slice(0, 4)).map(row(a[1]))
         });
       }
@@ -216,11 +223,11 @@
             base.frames++;
             if (e > 33) base.late++;
             base.worstMs = ms(Math.max(base.worstMs, e));
-          } else if (at) at.nearMs = ms(Math.max(at.nearMs, e));
+          } else if (at && Math.abs(e) > Math.abs(at.nearMs)) at.nearMs = ms(e);
         }
       }
     } catch (x) { error = error || String(x); }
-    function worst(key) { return points.reduce(function (w, pt) { return Math.max(w, pt[key]); }, 0); }
+    function widest(key) { return points.reduce(function (w, pt) { return Math.abs(pt[key]) > Math.abs(w) ? pt[key] : w; }, 0); }
     function range(key) { // smallest..largest: a negative excess is time jumped, and must show
       var all = points.map(function (pt) { return pt[key]; });
       return all.length ? Math.min.apply(null, all) + '..' + Math.max.apply(null, all) : 'none';
@@ -230,9 +237,9 @@
       startMs: method === 'loop' ? undefined : starts,
       loops: loops, fps: fps, frames: frames, firstMediaTime: t0, duration: active && active.duration,
       passes: passes.length, points: points, baseline: base, error: error,
-      summary: 'page: ' + method + ', ' + points.length + ' loop points, excess ' + range('excessMs') + ' ms, last frame ' + range('lastMs')
-        + ' ms over, worst step nearby ' + worst('nearMs') + ' ms; elsewhere worst step ' + base.worstMs + ' ms, ' + base.late + ' of '
-        + base.frames + ' over 33 ms'
+      summary: 'page (its own log, not the screen): ' + method + ', ' + points.length + ' loop points, excess ' + range('excessMs')
+        + ' ms, last frame over by at least ' + range('lastAtLeastMs') + ' ms, worst step nearby ' + widest('nearMs')
+        + ' ms; elsewhere worst step ' + base.worstMs + ' ms, ' + base.late + ' of ' + base.frames + ' over 33 ms'
     }) });
   }
 

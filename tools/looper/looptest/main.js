@@ -1,7 +1,8 @@
 // Loop test harness: plays one clip N times in a black 1280x720 window at the top left of the
-// screen, by the loop method under test, writes what the page measured, and exits.
+// primary display (with --full, over the whole of it, as the app does), by the loop method under
+// test, writes what the page measured, and exits.
 //
-//   electron main.js --clip=clip_30_sound.mp4 --fps=30 --frames=300 --method=dual --loops=5 --out=page.json
+//   electron main.js --clip=clip_30_sound.mp4 --fps=30 --frames=300 --method=dual --loops=5 --out=page.json [--full]
 //
 // method is loop, dual, hitch or lateswap (see page.html). For dual, --trigger=rvfc|ended|timeupdate picks
 // what starts the swap, and --lead=<ms> fixes the head start the waiting video gets instead of
@@ -12,7 +13,7 @@
 // The page and the clip are served from 127.0.0.1, because the real player page plays a Blob it
 // fetched over HTTP, never a file:// source. No npm dependencies.
 'use strict';
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, screen } = require('electron');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -26,7 +27,8 @@ if (!clip || !arg('fps') || !arg('frames')) {
 }
 
 // One screen pixel per CSS pixel, so the window is 1280x720 on screen at any display scale and
-// the grab finds the block row where it expects it.
+// the grab finds the block row where it expects it. Full screen the video fills the display as
+// large as fits, centred, as the player page shows it.
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
 // A profile per Electron version: an older one must not open what a newer one wrote.
 app.setPath('userData', path.join(path.dirname(out), 'profile-' + process.versions.electron));
@@ -55,8 +57,10 @@ const server = http.createServer((req, res) => {
 
 app.whenReady().then(() => {
   server.listen(0, '127.0.0.1', () => {
+    const full = app.commandLine.hasSwitch('full');
     const win = new BrowserWindow({
-      x: 0, y: 0, width: 1280, height: 720, frame: false, resizable: false, backgroundColor: '#000',
+      ...(full ? screen.getPrimaryDisplay().bounds : { x: 0, y: 0, width: 1280, height: 720 }), kiosk: full,
+      frame: false, resizable: false, backgroundColor: '#000',
       webPreferences: { backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
     });
     win.setAlwaysOnTop(true, 'screen-saver'); // over the taskbar and anything else that is topmost
