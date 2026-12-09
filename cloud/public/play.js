@@ -568,6 +568,7 @@
   let wantedHash;          // the playlist hash `failed` and `again` belong to
   const again = new Set(); // sha256 of files fetched a second time after a check that failed
   let fetching = false;
+  let inFlight = null;     // the item being fetched or checked: its pieces stay, whatever else goes
   let refused = false;     // the last download was a 403, and the sync it asked for has been made
   const wanted = () => coming || shown;
 
@@ -629,7 +630,9 @@
     try {
       for (let item; (item = nextFile(items(wanted()), ok, failed));) {
         const book = failed; // a playlist that changes during the download starts a new one
+        inFlight = item;
         const end = await fetchFile(item).catch(() => 'stop'); // the store could not be read: once more after the next sync
+        inFlight = null;
         if (end === 'changed') {
           // Not an error: ask what the playlist now is, at once, one time. When the first download
           // after that is refused too, the regular sync is soon enough: a 403 never makes a loop.
@@ -637,16 +640,35 @@
             refused = true;
             sync();
           }
-          break;
+          return;
         }
         refused = false;
-        if (end === 'stop') break;
+        if (end === 'stop') return;
         if (end === 'ok') ok.add(item.sha256); else book.set(item.sha256, end);
         settle();
       }
+      // Nothing is left to fetch: what a download given up halfway left behind goes now (the
+      // console went back to the playlist on screen, or the page was reloaded meanwhile).
+      if (hashOf(shown) !== null) tidy();
     } finally {
       fetching = false;
     }
+  }
+
+  // Deletes every stored file that neither the playlist on screen, nor the one coming in, nor the
+  // file in flight uses. Once that has made room, what failed for lack of it is fetched again: the
+  // old playlist's files stay while a new one comes in, so a file that did not fit then may now.
+  // One that still does not fit fails once more, and waits for the next deletion.
+  function tidy() {
+    store('readonly', (s) => s.getAllKeys()).then((keys) => {
+      const old = stale(keys, items(shown).concat(items(coming), inFlight || []));
+      if (!old.length) return;
+      old.forEach((key) => ok.delete(String(key).split(':')[0]));
+      return store('readwrite', (s) => { old.forEach((key) => s.delete(key)); }).then(() => {
+        failed.forEach((why, sha) => { if (why === 'space') failed.delete(sha); });
+        fetchAll();
+      });
+    }).catch(() => {});
   }
 
   // Once every file of the playlist that is coming in is checked or failed, it takes the screen.
@@ -664,12 +686,7 @@
     unplayable = new Set();
     try { localStorage.setItem('looper.manifest', JSON.stringify(shown)); } catch (e) { /* full: it plays on */ }
     advance(-1, true);
-    if (hashOf(shown) === null) return;
-    store('readonly', (s) => s.getAllKeys()).then((keys) => {
-      const old = stale(keys, items(shown).concat(items(coming))); // a playlist that is already coming in keeps its files
-      old.forEach((key) => ok.delete(String(key).split(':')[0]));
-      return store('readwrite', (s) => { old.forEach((key) => s.delete(key)); });
-    }).catch(() => {});
+    if (hashOf(shown) !== null) tidy();
   }
 
   // A fresh sync answer, its commands done.
