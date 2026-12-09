@@ -171,19 +171,18 @@ describe("style.css", () => {
     expect(css).not.toContain("outline: 1px solid");
   });
 
-  it("keeps the top bar on one line: the menu button up to 1240px, tighter links to 1330px, tight links to 1580px, a short username", () => {
-    // in this order, so each narrower rule wins over the wider one
+  it("keeps the top bar on one line: the menu button up to 1350px, tight links to 1580px, a short username", () => {
+    // in this order, so the narrower rule wins over the wider one
     const tight = css.search(/@media \(max-width: 1580px\) \{\n  \.topbar \{ gap: 14px; \}/);
-    const tighter = css.indexOf("@media (max-width: 1330px) { .topbar nav a { padding: 0 4px; letter-spacing: 0.02em; } }");
-    const narrow = css.search(/@media \(max-width: 1240px\) \{\n  \.topbar \{ flex-wrap: wrap;/);
+    const narrow = css.search(/@media \(max-width: 1350px\) \{\n  \.topbar \{ flex-wrap: wrap;/);
     expect(tight).toBeGreaterThan(-1);
-    expect(tighter).toBeGreaterThan(tight);
-    expect(narrow).toBeGreaterThan(tighter);
-    expect(css).not.toMatch(/@media \(max-width: (1000|1400|1500)px\)/);
+    expect(narrow).toBeGreaterThan(tight);
+    // no tighter band between them: there the links ran together into one line of words
+    expect(css).not.toMatch(/@media \(max-width: (1000|1330|1400|1500)px\)/);
     expect(rule(".topbar .user .username")).toContain("max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;");
     // the phone menu gives the name all its room, and a longer one ends in an ellipsis there
     // instead of pushing Log out (and the page) past the right edge
-    const menu = block("@media (max-width: 1240px)");
+    const menu = block("@media (max-width: 1350px)");
     expect(menu).toContain(".topbar .user .username { margin-right: auto; max-width: none; }");
     expect(menu).toMatch(/\.topbar \.user \{ display: none;[^}]* min-width: 0;/);
   });

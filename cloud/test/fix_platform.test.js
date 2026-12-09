@@ -90,9 +90,9 @@ describe("style.css", () => {
       .toContain(".sortable-table tbody td.drag-handle { align-self: stretch; display: flex; align-items: center; justify-content: center; }");
   });
 
-  it("nojs-nav-1240: without scripts the links and Log out stay listed below 1240px", () => {
-    const noScript = css.indexOf("@media (max-width: 1240px) and (scripting: none) {\n  .topbar nav, .topbar .user { display: flex; }\n  .nav-toggle { display: none; }\n}");
-    expect(noScript).toBeGreaterThan(css.indexOf("@media (max-width: 1240px) {\n  .topbar { flex-wrap: wrap;"));
+  it("nojs-nav-1240: without scripts the links and Log out stay listed below 1350px", () => {
+    const noScript = css.indexOf("@media (max-width: 1350px) and (scripting: none) {\n  .topbar nav, .topbar .user { display: flex; }\n  .nav-toggle { display: none; }\n}");
+    expect(noScript).toBeGreaterThan(css.indexOf("@media (max-width: 1350px) {\n  .topbar { flex-wrap: wrap;"));
   });
 
   it("landscape-phone-zoom: the 16px box rules hold on a phone held sideways too", () => {

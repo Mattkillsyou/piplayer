@@ -458,16 +458,16 @@ html[data-theme="light"] .wordmark { text-shadow: none; }
 .nav-toggle { display: none; }
 
 /* compact rule: tighter tracking below 1580px (ten links plus the SD Flasher pill, beside a name
-   at its 12ch cap and a Windows scrollbar), and tighter still below 1330px, down to the menu button */
+   at its 12ch cap and a Windows scrollbar), down to the menu button */
 @media (max-width: 1580px) {
   .topbar { gap: 14px; }
   .topbar nav a { padding: 0 7px; font-size: 11px; letter-spacing: 0.06em; }
 }
-@media (max-width: 1330px) { .topbar nav a { padding: 0 4px; letter-spacing: 0.02em; } }
 /* phone and narrow windows (iPad, half-screen, a small laptop): brand + menu button on one row;
-   nav and the user block drop into a stacked list. Below ~1240px the links no longer fit on
-   one line beside the brand and the user (Windows scrollbars included). */
-@media (max-width: 1240px) {
+   nav and the user block drop into a stacked list. Below 1350px the links no longer fit on one
+   line beside the brand and the user (Windows scrollbars included), and set any closer together
+   they read as one run of words. */
+@media (max-width: 1350px) {
   .topbar { flex-wrap: wrap; gap: 10px; padding: 8px 14px; }
   .topbar nav { display: none; flex-basis: 100%; flex-direction: column; gap: 0; order: 3; border-top: 1px solid var(--p5k-rule-2); }
   .topbar.nav-open nav { display: flex; }
@@ -495,7 +495,7 @@ html[data-theme="light"] .wordmark { text-shadow: none; }
   .topbar.nav-open .nav-toggle { background: var(--p5k-fill-tint-2); border-color: var(--p5k-rule-max); }
 }
 /* No scripts, no menu button (app.js opens it): the links and Log out stay listed. */
-@media (max-width: 1240px) and (scripting: none) {
+@media (max-width: 1350px) and (scripting: none) {
   .topbar nav, .topbar .user { display: flex; }
   .nav-toggle { display: none; }
 }
@@ -1551,7 +1551,7 @@ a.card:hover { text-decoration: none; border-color: var(--p5k-rule-strong); }
 
 /* account: missing-change-own-password */
 /* block, not flex: text-overflow's ellipsis applies only to a block's own text */
-@media (max-width: 1240px), (pointer: coarse) { .topbar .user a.username { display: block; min-width: var(--p5k-touch); line-height: var(--p5k-touch); } }
+@media (max-width: 1350px), (pointer: coarse) { .topbar .user a.username { display: block; min-width: var(--p5k-touch); line-height: var(--p5k-touch); } }
 
 /* devices: missing-pause-alerts-per-projector */
 .device-row .alerts-paused { align-self: flex-start; justify-self: start; }
