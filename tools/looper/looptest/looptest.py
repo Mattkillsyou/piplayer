@@ -21,7 +21,9 @@ with --full, over the whole of it. hitch and lateswap are controls, both the dua
 hitch does everything at the loop point 150 ms late, lateswap only the swap. Both must FAIL: run
 them first on a new machine too. app is the real desktop app (..\main.js as it is, started by app.js
 here under the Electron given), full screen, playing what a console sends: the clips given, in the
-order given, as one playlist that `run` puts on the console itself (see `console`).
+order given, as one playlist that `run` puts on the console itself (see `console`). It is measured
+from well inside a clip to a second and a half after its last join, and plays on when the grab
+stops, so what it shows up to then is judged too, black or a frame frozen to the end included.
 
 What is judged. The second around every join (half a second either side) and, the same way, every
 other second of the run (the baseline). A second is out of step when
@@ -407,11 +409,13 @@ def step_errors(at, shown):
     return [statistics.fmean(abs((at[k - s] - at[k - 1 - s]) * 1000 - shown[k] + shown[k - 1]) for k in steps) if steps else 0 for s in range(4)]
 
 
-def analyse(caps, items, loops):
+def analyse(caps, items, loops, cut=False):
     """The verdict and the measurements at every join from the captures: (seconds, value) or
     (seconds, value, seconds). The value is a frame number, BLACK or UNREADABLE; the third, 0 when
     left out, is how long before its stamp the capture's picture may have been taken (a grabber
     that takes time over a grab). `items` is the playlist (see Order), `loops` how many times round.
+    `cut`: the grab stopped while the player played on (the app, measured until a second and a
+    half after its last join), so what it shows to the end is playback, black and frozen frames too.
 
     Captures collapse into runs of the same value, and everything is worked out from the times
     of the captures, not from a count of them, so it holds however the grab was paced. What a
@@ -423,7 +427,7 @@ def analyse(caps, items, loops):
     shown = [i for i, c in enumerate(caps) if c[1] >= 0]
     if len(shown) < 3:
         return {"verdict": "INVALID", "reason": "no playback was seen: fewer than three captures show a frame number", "captures": len(caps)}
-    caps = caps[shown[0]:shown[-1] + 1]   # playback: from the first capture showing a frame to the last
+    caps = caps[shown[0]:None if cut else shown[-1] + 1]   # playback: from the first capture showing a frame to the last
     at = [c[0] for c in caps]
     wide = [c[2] if len(c) > 2 else 0 for c in caps]
     values = [c[1] for c in caps]
@@ -456,9 +460,10 @@ def analyse(caps, items, loops):
     valid = [r for r in runs if r["v"] >= 0]
     if len(valid) < 3:
         return {"verdict": "INVALID", "reason": "no playback was seen: the frame number never changed", "captures": len(caps)}
-    # The first run (the clip sitting on its first frame before it starts) and the last (its
-    # last frame until the window closes) are not playback.
-    playing = valid[1:-1]
+    # The first run (the clip sitting on its first frame before it starts, or cut short by the
+    # grab starting) and the last (its last frame until the window closes) are not playback, but
+    # in a cut run the last is: it was up for as long as its captures prove, or longer.
+    playing = valid[1:None if cut else -1]
     for r in playing:
         r["held"] = held(r["span"], r["ms"], r["due"])
     starts = [r["start"] for r in playing]
@@ -506,7 +511,7 @@ def analyse(caps, items, loops):
         # picture stands for its side alone: it came up once, and its seconds are in the numbers
         # of whatever follows it. A picture that ends the run (cut short when the grab stops)
         # still came up when its captures say.
-        last = [valid[-1]] if valid[-1]["due"] >= still and c <= valid[-1]["start"] < c + half else []
+        last = [valid[-1]] if not cut and valid[-1]["due"] >= still and c <= valid[-1]["start"] < c + half else []
         sides = [[r for r in on if r["due"] >= still] + playing[lo:mid], playing[mid:hi] + last]
         told = [len(side) >= 3 or any(r["due"] >= still for r in side) for side in sides]
         ref = statistics.median(r["off"] for r in sides[0]) if told[0] else None
@@ -548,7 +553,7 @@ def analyse(caps, items, loops):
     points = [window(r["start"], join=True) for r in turns]
     # The baseline: the stretches between joins, cut into seconds like the joins' own. The first
     # half second of the first time round is the clip getting going: neither.
-    edges = [playing[0]["start"] + NEAR] + [x for r in turns for x in (r["start"] - NEAR, r["start"] + NEAR)] + [valid[-1]["start"]]
+    edges = [playing[0]["start"] + NEAR] + [x for r in turns for x in (r["start"] - NEAR, r["start"] + NEAR)] + [at[-1] if cut else valid[-1]["start"]]
     rest = []
     for a, b in zip(edges[::2], edges[1::2]):
         n = int((b - a) / (2 * NEAR) + 0.5)
@@ -1149,7 +1154,7 @@ def run(clips, method, electron, loops, out, keep=False, harness_args=(), full=F
 
     if keep:
         Path(stem + ".caps.json").write_text(json.dumps(caps))
-    result.update(analyse(caps, items, loops))
+    result.update(analyse(caps, items, loops, cut=app))
     logged = Path(stem + ".harness.log").name
     if app:
         if stage != "measure" or timed_out:
@@ -1214,7 +1219,7 @@ def judge(path, restamp):
         caps = [(b, c[1], b - a) for c, a, b in zip(caps, times, times[1:])]
     items = [tuple(i) for i in told.get("playlist") or [(0, told["frames"], 1 / told["fps"])]]
     result = {k: told[k] for k in ("clip", "method", "electron", "grabber") if k in told}
-    result.update(analyse(caps, items, told["loops"]))
+    result.update(analyse(caps, items, told["loops"], cut=told.get("method") == "app"))
     print(summary(result), flush=True)
     return result
 
@@ -1330,6 +1335,15 @@ def selfcheck(clips_folder):
     blind = clip([c for c in play(30, 300) if not 10.0 < c[0] < 10.47], 30, 300, 3)
     assert blind["verdict"] == "FAIL" and blind["reason"] == "at 1 of 2 joins: 1 with too few frames to tell the time across", blind
     assert clip([c for c in play(30, 300) if not 10.05 < c[0] < 10.45], 30, 300, 3)["verdict"] == "BASELINE DIRTY"
+    # The app is measured from well inside a clip to a second and a half after its last join, and
+    # plays on when the grab stops: black or a frozen frame at the end of that is the player too.
+    def app(change=lambda loop, n: None):
+        return analyse([c for c in play(30, 300, change) if 3 < c[0] < 21.98], one(30, 300), 3, cut=True)
+    assert app()["verdict"] == "PASS" and app(only({(2, 40)}, 2 * f))["verdict"] == "PASS"
+    died = app(lambda loop, n: [(BLACK, f)] if loop == 2 and n >= 9 else None)
+    assert died["verdict"] == "FAIL" and died["reason"].startswith("12 BLACK captures at a join"), died
+    frozen = app(only({(2, 9)}, 30))
+    assert frozen["verdict"] == "FAIL" and frozen["points"][1]["held"][0][0] == 9, frozen
     # A frame number going backwards away from the joins is the player too: an old frame flashed up,
     # or the last 0.67 s played again before every loop point, just outside the join's own second.
     back = clip(play(30, 300, only({(1, 200)}, [(200, f), (197, f)])), 30, 300, 3)
