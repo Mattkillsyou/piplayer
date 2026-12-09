@@ -35,7 +35,7 @@ describe("users", () => {
     expect(page).toContain('admin <span class="muted small">(you)</span>');
     expect(page).toContain('name="role" data-autosubmit aria-label="Role for admin" disabled');
     expect(page).not.toContain(XSS);
-    expect(page).toContain('data-confirm="Delete x&#39;);alert(1);//u? Their library, playlists, groups and settings are deleted with the account, and their API tokens stop working. Their projectors stay on the Devices page with no owner, signed out until each gets a new token there."');
+    expect(page).toContain('data-confirm="Delete x&#39;);alert(1);//u? Their library, playlists, groups and settings are deleted with the account, and their API tokens stop working. Their projectors and computers stay on the Devices page with no owner, signed out. A projector gets a new token there. A computer is added again from its sign-in screen."');
     expect(page).toContain('name="password" placeholder="new password" minlength="6" required');
     expect(page).toContain('<span class="badge badge-editor">editor</span>');
     expect(page).not.toContain("onchange");

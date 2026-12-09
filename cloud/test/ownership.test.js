@@ -288,7 +288,7 @@ describe("users page", () => {
     const page = await (await r.admin.get("/users")).text();
     expect(page).toContain('<th scope="col">Projectors</th>');
     expect(page).toContain('<td data-label="Projectors" title="Projectors this account owns (set on the Devices page)">1</td>');
-    expect(page).toContain('data-confirm="Delete vw? Their library, playlists, groups and settings are deleted with the account, and their API tokens stop working. Their projectors stay on the Devices page with no owner, signed out until each gets a new token there."');
+    expect(page).toContain('data-confirm="Delete vw? Their library, playlists, groups and settings are deleted with the account, and their API tokens stop working. Their projectors and computers stay on the Devices page with no owner, signed out. A projector gets a new token there. A computer is added again from its sign-in screen."');
     expect((await post(r.admin, "/users", { username: "gone", password: "gone-pass", role: "editor" })).status).toBe(303);
     const uid = (await one("SELECT id FROM users WHERE username = 'gone'")).id;
     const pl = await playlist("Gone PL", uid);

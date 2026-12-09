@@ -95,7 +95,7 @@ async function usersPage(ctx, created = null) {
         </form>
       </td>
       <td>
-        ${u.id !== me.id && u.id !== site ? `<form method="post" action="/users/${u.id}/delete" class="inline" data-confirm="Delete ${esc(u.username)}? Their library, playlists, groups and settings are deleted with the account, and their API tokens stop working. Their projectors stay on the Devices page with no owner, signed out until each gets a new token there.">
+        ${u.id !== me.id && u.id !== site ? `<form method="post" action="/users/${u.id}/delete" class="inline" data-confirm="Delete ${esc(u.username)}? Their library, playlists, groups and settings are deleted with the account, and their API tokens stop working. Their projectors and computers stay on the Devices page with no owner, signed out. A projector gets a new token there. A computer is added again from its sign-in screen.">
           ${csrfInput(ctx)}
           <button type="submit" class="danger small">Delete</button>
         </form>` : ""}
