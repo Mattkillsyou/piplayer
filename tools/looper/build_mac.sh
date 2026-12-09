@@ -20,10 +20,11 @@ dmg="dist/Projection5000-Looper-mac-$arch.dmg"
 npm test
 rm -rf dist  # an earlier build's app must not end up in this disk image
 
-# The panel's fonts are the console's: copied in for the build, never committed twice.
+# The panel's fonts are the console's: copied in for the build, never committed twice. Their licence (SIL OFL
+# 1.1) lets them ship only with its text and their copyright notice, which the two OFL files hold.
 mkdir -p fonts
-for font in Silkscreen-Regular Silkscreen-Bold SpaceGrotesk-Variable; do
-    cp "../../cloud/public/fonts/$font.woff2" fonts/
+for file in Silkscreen-Regular.woff2 Silkscreen-Bold.woff2 SpaceGrotesk-Variable.woff2 OFL-Silkscreen.txt OFL-SpaceGrotesk.txt; do
+    cp "../../cloud/public/fonts/$file" fonts/
 done
 
 # The app icon: icon.png (the flasher's 256 px render) resized by sips into an iconset, then iconutil.

@@ -20,10 +20,11 @@ if (-not (Test-Path node_modules)) {
 & npm.cmd test
 if ($LASTEXITCODE -ne 0) { throw "the unit tests failed" }
 
-# The panel's fonts are the console's: copied in for the build, never committed twice.
+# The panel's fonts are the console's: copied in for the build, never committed twice. Their licence (SIL OFL
+# 1.1) lets them ship only with its text and their copyright notice, which the two OFL files hold.
 New-Item -ItemType Directory -Force fonts | Out-Null
-foreach ($font in 'Silkscreen-Regular', 'Silkscreen-Bold', 'SpaceGrotesk-Variable') {
-    Copy-Item "..\..\cloud\public\fonts\$font.woff2" fonts
+foreach ($file in 'Silkscreen-Regular.woff2', 'Silkscreen-Bold.woff2', 'SpaceGrotesk-Variable.woff2', 'OFL-Silkscreen.txt', 'OFL-SpaceGrotesk.txt') {
+    Copy-Item "..\..\cloud\public\fonts\$file" fonts
 }
 
 $options = @('--platform=win32', '--arch=x64', "--electron-version=$electron", '--icon=icon.ico')
