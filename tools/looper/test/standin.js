@@ -12,7 +12,14 @@
     img.onerror = () => done('error');
     img.src = src;
   });
-  const elsewhere = 'http://127.0.0.1:' + new URLSearchParams(location.search).get('elsewhere');
+  const there = '127.0.0.1:' + new URLSearchParams(location.search).get('elsewhere'); // the other origin
+  const elsewhere = 'http://' + there;
+  // what a worker answers when it is sent an address to open a WebSocket to (the worker script is in shell_test.py)
+  const answer = (from, ask) => new Promise((done) => {
+    from.onmessage = (m) => done(m.data);
+    setTimeout(() => done('no answer'), 5000);
+    ask();
+  });
   const r = { controlledAtStart: !!navigator.serviceWorker.controller };
   try {
     // window.looper
@@ -56,7 +63,23 @@
     video.remove();
     r.dataPicture = await picture('data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==');
     await navigator.serviceWorker.register('/sw.js', { scope: '/play' });
-    r.worker = (await navigator.serviceWorker.ready).active.state;
+    const worker = (await navigator.serviceWorker.ready).active;
+    r.worker = worker.state;
+    // other origins by ways Electron's webRequest never hears of: a WebSocket from a shared worker and from the
+    // service worker, WebTransport (QUIC over UDP), and a name to look up, which shell_test.py searches the app's
+    // net log for. The name is one of this computer's own, and the shared worker asks for the other origin as
+    // localhost: an app that does look them up sends nothing out for it. Once is enough, on the load before the
+    // service worker has the page: under Electron 26 a refused connection takes two seconds.
+    // WebRTC is tried later, only once shell_test.py has seen that it cannot raise a firewall prompt ('rtc' below).
+    if (!r.controlledAtStart) {
+      document.head.insertAdjacentHTML('beforeend', '<link rel="dns-prefetch" href="//looper-test-prefetch.localhost">');
+      const transport = new WebTransport('https://' + there);
+      for (const end of [transport.ready, transport.closed]) end.catch(() => {});
+      const shared = new SharedWorker('/sw.js').port;
+      [r.sharedWorkerSocket, r.serviceWorkerSocket] = await Promise.all([
+        answer(shared, () => shared.postMessage('ws://' + there.replace('127.0.0.1', 'localhost') + '/shared-worker')),
+        answer(navigator.serviceWorker, () => worker.postMessage('ws://' + there + '/service-worker'))]);
+    }
     frame.remove();
   } catch (e) {
     r.error = String(e && e.stack || e);
@@ -67,6 +90,7 @@
   location.href = elsewhere + '/navigation';
   await sleep(1000);
 
+  let rtc; // a WebRTC connection, kept open once shell_test.py asks for one
   for (;;) {
     const next = await (await fetch('/next')).text();
     if (next === 'reload') location.reload();
@@ -76,6 +100,11 @@
       // a page that refuses to be left, as the console's upload page does while an upload is busy
       window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'stay'; return 'stay'; };
       await report({ veto: true });
+    }
+    if (next === 'rtc') {
+      // a WebRTC connection, with no offer and so no gathering: Chromium logs how it may route
+      rtc = new RTCPeerConnection();
+      await report({ rtc: 'made' });
     }
     if (next === 'hang') {
       await report({ hanging: true });

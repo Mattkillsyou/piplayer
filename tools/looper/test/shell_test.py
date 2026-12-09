@@ -6,17 +6,23 @@ r"""The shell on a real screen, against a stand-in for the player page (standin.
 electron.exe runs the app from source (the folder above this one); any other exe is taken to be the app.
 Windows only; needs Pillow for the grabs.
 
-For about a minute and a half the kiosk window covers the screen. The test presses Esc, Tab, Space and
+For close to two minutes the kiosk window covers the screen. The test presses Esc, Tab, Space and
 Alt+F4, each one only while a window of the app has the keyboard, so no other program ever gets a key. It
-uses its own profile folder and two ports on 127.0.0.1 (the site, and "elsewhere"), and kills what it started.
+uses its own profile folder and two ports on 127.0.0.1 (the site, and "elsewhere" over TCP and UDP), and kills
+what it started. Nothing it asks of the app leaves this computer, also where the app fails the test.
 
 What it shows, each as a line "ok" or "FAIL":
   - the window fills the screen and is black with nothing on it while the page cannot be loaded
   - Esc opens the panel above the kiosk window and closes it again, also while the page cannot be loaded
   - the app tries again by itself: after a refused connection, an error page and a redirect elsewhere
   - window.looper is as agreed, and the site's page cannot change the display or the login item, or quit
-  - a navigation elsewhere, window.open, a fetch, a picture, a frame and a redirect elsewhere are refused,
-    and nothing at all is requested from the other origin
+  - a navigation elsewhere, window.open, a fetch, a picture, a frame and a redirect elsewhere are refused; so are
+    the ways Electron's webRequest never sees: a WebSocket from a shared worker and from the service worker,
+    WebTransport, and a name to look up (a dns-prefetch hint, read from the app's net log). Nothing at all reaches
+    the other origin, not a request, a connection or a UDP packet, also when the settings name it as the proxy.
+    WebRTC's mDNS is off, a WebRTC connection in the page has no UDP (Chromium's own log says so) and the app
+    listens on nothing but this computer's own address while it is open. The connection is made only once mDNS is
+    seen to be off, and nothing gathers addresses: either could raise a Windows firewall prompt
   - permissions are refused, except kept storage
   - a Blob address plays with its sound on and no click, a data: picture loads, a service worker takes the page
   - the page is loaded again after its process dies, and after it stops answering
@@ -29,6 +35,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -52,13 +59,25 @@ WHITE_PAGE = b'<body style="background:#fff">'  # an answer that must never be s
 SW = b"""self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', () => {});
+// The page runs this as a shared worker too. Either kind opens a WebSocket to the address it is sent and
+// answers how that ended.
+const socket = (address) => new Promise((done) => {
+  const ws = new WebSocket(address);
+  ws.onopen = () => done('open');
+  ws.onerror = () => done('error');
+});
+self.addEventListener('message', (e) => e.waitUntil(socket(e.data).then((end) => e.source.postMessage(end))));
+self.addEventListener('connect', (e) => {
+  const port = e.ports[0];
+  port.onmessage = (m) => socket(m.data).then((end) => port.postMessage(end));
+});
 """
 
 user32 = ctypes.windll.user32
 user32.GetForegroundWindow.restype = wintypes.HWND
 
 reports = queue.Queue()   # what the stand-in page posted
-elsewhere = []            # every request that reached the other origin
+elsewhere = []            # whatever reached the other origin: a connection, a request, a UDP packet
 site = {"broken": False, "next": b"", "elsewhere": 0}
 failures = []
 
@@ -113,7 +132,11 @@ class Site(Handler):
 
 
 class Elsewhere(Handler):
-    """Another origin: nothing may ever arrive here."""
+    """Another origin: nothing may ever arrive here, not even a connection."""
+    def setup(self):
+        elsewhere.append("a connection")
+        super().setup()
+
     def do_GET(self):
         elsewhere.append(self.path)
         self.answer(200, WHITE_PAGE + b"elsewhere")
@@ -129,6 +152,18 @@ def serve(handler, port):
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+def hear_udp(port):
+    """The other origin over UDP: QUIC from WebTransport would arrive here."""
+    heard = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    heard.bind(("127.0.0.1", port))
+
+    def run():
+        while True:
+            elsewhere.append("a UDP packet starting " + heard.recv(2048)[:4].hex())
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def windows(pid):
@@ -185,6 +220,22 @@ def next_report(seconds):
         return None
 
 
+def powershell(command):
+    return subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True).stdout
+
+
+def listening(pid):
+    """What the app and the processes it started hold open on an address other than this computer's own: every
+    UDP socket, and every TCP socket that waits for connections. Where the exe has no firewall rule yet, the
+    first of them puts a Windows prompt over the picture."""
+    lines = powershell(
+        f"$ids = @({pid}) + @((Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}').ProcessId); "
+        "Get-NetUDPEndpoint | Where-Object { $ids -contains $_.OwningProcess } | ForEach-Object { \"udp $($_.LocalAddress) $($_.LocalPort)\" }; "
+        "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess } "
+        "| ForEach-Object { \"tcp $($_.LocalAddress) $($_.LocalPort)\" }").splitlines()
+    return [line for line in lines if line.strip() and line.split()[1] not in ("127.0.0.1", "::1")]
+
+
 def login_entry():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
@@ -208,6 +259,8 @@ def main():
     view = (0, 0, screen[2], screen[3] - 160)
     mark = (0, 0, 100, 100)   # the stand-in page's white square
     log = open(shots / "app.log", "w")
+    netlog = shots / "netlog.json"   # Chromium's own account of what the app asked of the network
+    chromium = shots / "chromium.log"   # and its log, with the line on how WebRTC may route
     if packaged and login_entry():
         raise SystemExit(f"{APP_ID} is already a login item on this account ({login_entry()}): not touching it")
 
@@ -220,8 +273,8 @@ def main():
             image.paste((0, 0, 0), box)
         return found and brightest(image, view) == 0
 
-    def start():
-        return subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
+    def start(*more):
+        return subprocess.Popen(command + list(more), env=env, stdout=log, stderr=subprocess.STDOUT)
 
     def kill(app):
         subprocess.run(["taskkill", "/PID", str(app.pid), "/T", "/F"], capture_output=True)
@@ -241,7 +294,8 @@ def main():
     def centred(rect):
         return bool(rect) and abs(rect[0] + rect[2] - screen[2]) <= 2 and abs(rect[1] + rect[3] - screen[3]) <= 2
 
-    app = start()
+    app = start(f"--log-net-log={netlog}", "--enable-logging=file", f"--log-file={chromium}",
+                "--vmodule=peer_connection_dependency_factory=3")
     try:
         # ---- nothing is listening yet: the page cannot be loaded ----
         first = wait(lambda: windows(app.pid), 20)
@@ -259,8 +313,9 @@ def main():
 
         # ---- the site comes up ----
         serve(Elsewhere, site["elsewhere"])
+        hear_udp(site["elsewhere"])
         serve(Site, port)
-        hello = next_report(20)
+        hello = next_report(30)
         check("the app tries again by itself until the page loads", bool(hello))
         hello = hello or {}
         check("the page ran to its end", "error" not in hello, hello.get("error", ""))
@@ -281,6 +336,9 @@ def main():
         check("window.open is refused", hello.get("open") == ["null", "null", "null"], str(hello.get("open")))
         check("a fetch, a redirected fetch and a picture from elsewhere are refused",
               (hello.get("fetch"), hello.get("redirectedFetch"), hello.get("picture")) == ("TypeError", "TypeError", "error"))
+        sockets = (hello.get("sharedWorkerSocket"), hello.get("serviceWorkerSocket"))
+        check("a shared worker and the service worker each tried a WebSocket elsewhere, and it failed", sockets == ("error", "error"),
+              str(sockets))
         check("permissions are refused", (hello.get("notifications"), hello.get("geolocation"), hello.get("geolocationQuery"))
               == ("denied", 1, "denied"), str([hello.get(k) for k in ("notifications", "geolocation", "geolocationQuery", "microphone")]))
         check("kept storage is granted", (hello.get("persist"), hello.get("persisted")) == (True, True))
@@ -290,6 +348,24 @@ def main():
               hello.get("dataPicture") == "loaded" and hello.get("worker") in ("activating", "activated"))
         time.sleep(2)   # by now it has tried to navigate elsewhere
         check("a navigation elsewhere is refused: the page is still on the screen", shows("4-page", mark))
+        # WebRTC, with no peer, and only once the page's processes show that WebRTC's mDNS is off: it listens on
+        # UDP 5353 on every network as soon as a page makes a connection, which is the socket that puts a firewall
+        # prompt over the picture. No gathering either: it binds sockets of its own on every network.
+        renderers = powershell(f"(Get-CimInstance Win32_Process -Filter 'ParentProcessId={app.pid}' | Where-Object "
+                               "{ $_.CommandLine -like '*--type=renderer*' }).CommandLine").splitlines()
+        mdns_off = bool(renderers) and all(re.search(r"--disable-features=\S*\bWebRtcHideLocalIpsWithMdns\b", line)
+                                           for line in renderers)
+        check("WebRTC's mDNS is off in the page's processes", mdns_off, f"{len(renderers)} renderer processes")
+        if mdns_off:
+            site["next"] = b"rtc"   # the page makes a connection, with no offer: Chromium logs how it may route
+            next_report(10)
+            routing = [line for line in (chromium.read_text(errors="replace") if chromium.exists() else "").splitlines()
+                       if "WebRTC routing preferences" in line]
+            check("WebRTC in the site's page has no UDP and no list of this computer's networks (Chromium's log)",
+                  bool(routing) and all("multiple_routes: 0, nonproxied_udp: 0" in line for line in routing),
+                  routing[0] if routing else "no such line in the log")
+        check("the app listens on nothing but this computer's own address, with the page's connection open",
+              listening(app.pid) == [], str(listening(app.pid)))
         check("a second start ends by itself and leaves one window", subprocess.run(command, env=env, timeout=30).returncode == 0
               and len(windows(app.pid)) == 1)
 
@@ -305,10 +381,8 @@ def main():
         time.sleep(4)
         check("a redirect elsewhere is not followed", shows("6-redirect"))
         check("and the app goes back to the page", bool(next_report(20)))
-        killed = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                 f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={app.pid}' | Where-Object {{ $_.CommandLine -like "
-                                 "'*--type=renderer*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }"],
-                                capture_output=True, text=True).stdout.split()
+        killed = powershell(f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={app.pid}' | Where-Object {{ $_.CommandLine -like "
+                            "'*--type=renderer*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }").split()
         check("the page is loaded again after its process died", bool(killed) and bool(next_report(20)), f"killed {killed}")
         site["next"] = b"hang"
         hanging = next_report(10)
@@ -317,7 +391,8 @@ def main():
         check("the page is loaded again after it stopped answering", bool(hanging and hanging.get("hanging") and back),
               f"{time.monotonic() - began:.0f} s")
         print(f"      (back {time.monotonic() - began:.0f} s after it hung)")
-        check("nothing at all was requested from the other origin", elsewhere == [], str(elsewhere))
+        check("nothing at all reached the other origin: no request, no connection, no UDP packet", elsewhere == [],
+              str(sorted(set(elsewhere))))
 
         # ---- the panel over the page, which from here on refuses to be left ----
         site["next"] = b"veto"
@@ -345,9 +420,12 @@ def main():
         check("Quit in the panel ends the app with exit code 0, though the page refuses to be left", bool(vetoed) and code == 0,
               f"veto set: {bool(vetoed)}, exit code {code}")
         kill(app)   # had it not ended, the next start would find it running and leave
+        asked = netlog.read_text(errors="replace") if netlog.exists() else ""
+        check("the name in the page's dns-prefetch hint was not looked up", bool(asked) and "looper-test-prefetch" not in asked,
+              f"net log: {len(asked)} characters")
 
-        # ---- a later start ----
-        app = start()
+        # ---- a later start, with a proxy named as the computer's settings may name one: the other origin ----
+        app = start(f"--proxy-server=127.0.0.1:{site['elsewhere']}", "--proxy-bypass-list=<-loopback>")
         hello = next_report(30) or {}
         if packaged:
             check("a later start leaves Start at login off", login_entry() is None and (hello.get("state") or {}).get("openAtLogin") is False)
@@ -363,6 +441,7 @@ def main():
         code = ended(app)
         check("Alt+F4 ends the app with exit code 0, though the page refuses to be left", bool(vetoed) and pressed and code == 0,
               f"veto set: {bool(vetoed)}, Alt+F4 pressed: {pressed}, exit code {code}")
+        check("the proxy was not used: still nothing reached the other origin", elsewhere == [], str(sorted(set(elsewhere))))
     finally:
         kill(app)
         if packaged and (login_entry() or "").strip('"').lower() == str(exe).lower():
@@ -371,7 +450,7 @@ def main():
         log.close()
         shutil.rmtree(profile, ignore_errors=True)
 
-    print(f"\n{'FAILED: ' + str(len(failures)) if failures else 'all ok'}   grabs and app.log in {shots}")
+    print(f"\n{'FAILED: ' + str(len(failures)) if failures else 'all ok'}   grabs, app.log, netlog.json and chromium.log in {shots}")
     sys.exit(1 if failures else 0)
 
 

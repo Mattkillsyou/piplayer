@@ -19,6 +19,18 @@ const MAC = process.platform === 'darwin';
 const allowed = (url) => lib.allowed(url, HOME.origin, __dirname);
 const page = (name) => path.join(__dirname, name);
 
+// What a page fetches is put to webRequest (guard, below). Electron never asks it about a WebSocket opened by
+// a worker, WebRTC, WebTransport or a DNS prefetch, so the network stack itself is told the one host and port
+// it may find (lib.hostRules). A proxy would find the other hosts in the app's place, so none is used, and
+// none is looked for: under Windows' usual settings the app would ask the network who answers to the name
+// wpad. The price: on a network that lets nothing out except through a proxy, the window stays black.
+app.commandLine.appendSwitch('host-resolver-rules', lib.hostRules(HOME));
+app.commandLine.appendSwitch('no-proxy-server');
+// WebRTC's mDNS gives this computer's addresses made-up names, and listens on UDP 5353 on every network as soon
+// as a page makes a connection: on Windows that alone puts a firewall prompt over the picture. WebRTC here has
+// no UDP and no list of networks (web-contents-created, below), so it has no address to hide.
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
+
 let win; // the kiosk window
 let panel; // the Esc panel while it is open
 let retry; // the timer of the next try while the page will not load
@@ -142,6 +154,9 @@ function togglePanel() {
 app.on('web-contents-created', (event, contents) => {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('will-navigate', (e, url) => { if (!allowed(url)) e.preventDefault(); });
+  // WebRTC's UDP goes straight to whatever address a page names, past the host rules above: it gets no UDP.
+  // (On Windows its first UDP socket would also put a firewall prompt over the picture.)
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   // A page may refuse to be left (the console's upload page does while an upload is busy). It is not asked:
   // Alt+F4, Cmd+Q and the panel's Quit always go through.
   contents.on('will-prevent-unload', (e) => e.preventDefault());

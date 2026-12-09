@@ -21,6 +21,16 @@ function allowed(url, origin, appDir) {
   return (o !== 'null' && o === origin) || ownPage(url, appDir);
 }
 
+// The origin rule once more, for the network stack itself (--host-resolver-rules): it finds the site's own
+// host and port, and every other name and number leads to port 1 of this computer, where nothing answers.
+// The first rule maps the site onto itself, so that the second never gets to it. Chromium's own word for
+// "finds nothing" would be the better end, but Chromium 116 (Electron 26) spells it ~NOTFOUND and Chromium 156
+// (Electron 45) ^NOTFOUND, and neither knows the other's spelling.
+function hostRules(home) {
+  const site = home.hostname + ':' + (home.port || (home.protocol === 'https:' ? 443 : 80));
+  return `MAP ${site} ${site} , MAP * 127.0.0.1:1`;
+}
+
 // The display the window belongs on: the remembered one while it is connected, else the primary one. The
 // operating system may hand a display a new id when it comes back, so the same place on the desktop counts too.
 function pickDisplay(displays, remembered, primary) {
@@ -71,4 +81,4 @@ function smoke(argv) {
   return argv.includes('--smoke');
 }
 
-module.exports = { APP_ID, ownPage, allowed, pickDisplay, displayList, launchAgent, smoke };
+module.exports = { APP_ID, ownPage, allowed, hostRules, pickDisplay, displayList, launchAgent, smoke };

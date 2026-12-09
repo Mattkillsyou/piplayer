@@ -64,6 +64,13 @@ test('the origin rule lets the app\'s own pages through, and no other file', () 
   assert.equal(lib.ownPage(undefined, APP), false);
 });
 
+test('the network stack finds the site\'s own host and port, and port 1 of this computer in place of everything else', () => {
+  const rules = (url) => lib.hostRules(new URL(url));
+  assert.equal(rules(SITE + '/play'), 'MAP projection5000.com:443 projection5000.com:443 , MAP * 127.0.0.1:1');
+  assert.equal(rules('http://127.0.0.1:5000/play?elsewhere=5001'), 'MAP 127.0.0.1:5000 127.0.0.1:5000 , MAP * 127.0.0.1:1');
+  assert.equal(rules('http://localhost/play'), 'MAP localhost:80 localhost:80 , MAP * 127.0.0.1:1');
+});
+
 const A = { id: 11, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, size: { width: 1920, height: 1080 } };
 const B = { id: 22, bounds: { x: 1920, y: 0, width: 1280, height: 800 }, size: { width: 1280, height: 800 } };
 const remembered = (d) => ({ id: d.id, bounds: d.bounds });
