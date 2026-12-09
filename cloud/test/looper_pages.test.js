@@ -4,7 +4,6 @@
 // /play/register does is in computers.test.js; the page's own script and styles are not needed here.
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import { LOOPER_NAME, LOOPER_RELEASE, LOOPER_VERSION } from "../src/pages/looper.js";
 import { Client } from "./helpers.js";
 import { roles } from "./pages_common.js";
 
@@ -145,8 +144,6 @@ describe("GET /looper", () => {
   const items = (ol) => [...ol.matchAll(/<li>[\s\S]*?<\/li>/g)].map((m) => m[0].replace(/\s+/g, " "));
 
   it("every signed-in role gets the three v1.0.0 downloads, Open in browser and the first-open steps, with no help text", async () => {
-    expect([LOOPER_VERSION, LOOPER_NAME]).toEqual(["1.0.0", "Alpaca"]);
-    expect(LOOPER_RELEASE).toBe("https://github.com/Mattkillsyou/piplayer/releases/download/looper-v1.0.0");
     for (const role of ["viewer", "editor", "admin"]) {
       const res = await r[role].get("/looper");
       expect(res.status, role).toBe(200);

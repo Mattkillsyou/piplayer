@@ -8,9 +8,9 @@ import * as auth from "../auth.js";
 import { MAC_FIRST_OPEN_STEP, WINDOWS_FIRST_OPEN_STEP } from "./flasher.js";
 import { layout } from "./layout.js";
 
-export const LOOPER_VERSION = "1.0.0";
-export const LOOPER_NAME = "Alpaca";
-export const LOOPER_RELEASE = `https://github.com/Mattkillsyou/piplayer/releases/download/looper-v${LOOPER_VERSION}`;
+const LOOPER_VERSION = "1.0.0";
+const LOOPER_NAME = "Alpaca";
+const LOOPER_RELEASE = `https://github.com/Mattkillsyou/piplayer/releases/download/looper-v${LOOPER_VERSION}`;
 
 function looperPage(ctx) {
   auth.requireUser(ctx);
