@@ -8,7 +8,7 @@
   "main": "main.js",
   "scripts": {
     "test": "node --test test/lib.test.js",
-    "pack": "electron-packager . --out=dist --overwrite --no-asar --no-prune --app-copyright=\"Matt Brown\" --ignore=\"^/(node_modules|looptest|test|build\\.ps1|build_mac\\.sh|installer\\.iss|icon\\.ico|icon\\.png|\\.gitignore)$\""
+    "pack": "electron-packager . --out=dist --overwrite --no-asar --no-prune --app-copyright=\"Matt Brown\" --ignore=\"^/(node_modules|looptest|test|build\\.ps1|build_mac\\.sh|installer\\.iss|icon\\.ico|icon\\.png|\\.gitignore|\\.codegraph)$\""
   },
   "devDependencies": {
     "@electron/packager": "20.3.1"
