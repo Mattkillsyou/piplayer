@@ -47,7 +47,6 @@
     r.geolocation = await new Promise((done) => navigator.geolocation.getCurrentPosition(
       () => done('granted'), (e) => done(e.code), { timeout: 3000 })); // 1 is "permission denied"
     r.geolocationQuery = (await navigator.permissions.query({ name: 'geolocation' })).state;
-    r.microphone = await ending(navigator.mediaDevices.getUserMedia({ audio: true }));
     r.persist = await navigator.storage.persist();
     r.persisted = await navigator.storage.persisted();
 

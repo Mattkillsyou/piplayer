@@ -366,7 +366,7 @@ def main():
         check("a shared worker and the service worker each tried a WebSocket elsewhere, and it failed", sockets == ("error", "error"),
               str(sockets))
         check("permissions are refused", (hello.get("notifications"), hello.get("geolocation"), hello.get("geolocationQuery"))
-              == ("denied", 1, "denied"), str([hello.get(k) for k in ("notifications", "geolocation", "geolocationQuery", "microphone")]))
+              == ("denied", 1, "denied"), str([hello.get(k) for k in ("notifications", "geolocation", "geolocationQuery")]))
         check("kept storage is granted", (hello.get("persist"), hello.get("persisted")) == (True, True))
         check("the page cannot paste by script", hello.get("paste") is False, str(hello.get("paste")))
         check("a Blob address plays with its sound on and no click", hello.get("play") == "resolved"
