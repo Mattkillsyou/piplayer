@@ -515,6 +515,7 @@
     idle.hidden = true;
     on = c;
     up = null;
+    begin();
     armed = kicked = late = false;
     if (old && old.picture) {
       if (!c.picture) img.removeAttribute('src'); // an animated GIF would run on underneath
@@ -572,6 +573,7 @@
     on = up = null;
     armed = kicked = late = false;
     idle.hidden = false;
+    begin();
   }
 
   // ---- the playlist on screen ------------------------------------------------------------------------
@@ -750,6 +752,11 @@
   let syncing = false;  // never two at once
   let syncAgain = false;
   let refreshed = false;
+  // A sync names what is on screen. So the first of a page life waits until the first item is up,
+  // or the page is idle (ten seconds at most): it never names an item that is only cued and may yet
+  // fail.
+  let begin;
+  const begun = new Promise((done) => { begin = done; });
 
   // Leaves this page life: what was awaited never comes back.
   function leave() {
@@ -773,8 +780,7 @@
     }
     syncing = true;
     try {
-      const c = on || up; // what is cued at the start counts as on screen: it will be, in a moment
-      const query = syncQuery(c && { index: c.index, filename: c.item.filename }, syncError(shown, wanted(), unplayable, failed), looper);
+      const query = syncQuery(on && { index: on.index, filename: on.item.filename }, syncError(shown, wanted(), unplayable, failed), looper);
       const got = await api('sync/' + encodeURIComponent(device.device_id) + '?' + query, null, (res) => res.json().then((body) => ({ status: res.status, body })));
       if (gone(got.status, got.body)) {
         // The device is gone from the console: back to the sign-in screen. What is stored stays;
@@ -869,6 +875,8 @@
       keys.forEach((key) => { if (String(key).endsWith(':ok')) ok.add(String(key).slice(0, -3)); });
     }).catch(() => {}).then(() => {
       advance(-1, true);
+      return Promise.race([begun, sleep(10000)]);
+    }).then(() => {
       sync();
       setInterval(sync, 30000);
     });
