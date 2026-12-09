@@ -117,8 +117,8 @@ describe("style.css (M19, M20, M22, L26, L34)", () => {
     expect(css).not.toMatch(/font-size: [5-9]px/);
     expect(css).toContain(".cards { grid-template-columns: repeat(2, 1fr); gap: 8px; }");
     // M19: the hamburger block starts at 1350px so iPads, half-screen windows and small laptops get
-    // it (the ten links wrapped onto a second line up to about 1240px; with Video Looper added they
-    // ran together below 1350px)
+    // it (the ten links wrapped onto a second line up to about 1240px; with Video Looper added, the
+    // eleven need about 1350px to fit with room to spare)
     expect(css).toMatch(/@media \(max-width: 1350px\) \{\n  \.topbar \{ flex-wrap: wrap;/);
     expect(css).not.toMatch(/@media \(max-width: 720px\) \{\n  \.topbar \{/);
     // L34

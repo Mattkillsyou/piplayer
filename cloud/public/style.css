@@ -464,9 +464,9 @@ html[data-theme="light"] .wordmark { text-shadow: none; }
   .topbar nav a { padding: 0 7px; font-size: 11px; letter-spacing: 0.06em; }
 }
 /* phone and narrow windows (iPad, half-screen, a small laptop): brand + menu button on one row;
-   nav and the user block drop into a stacked list. Below 1350px the links no longer fit on one
-   line beside the brand and the user (Windows scrollbars included), and set any closer together
-   they read as one run of words. */
+   nav and the user block drop into a stacked list. Below 1350px an admin's eleven links no longer
+   fit on one line beside the brand and a 12ch name with room to spare (Windows scrollbars
+   included), and set any closer together they read as one run of words. */
 @media (max-width: 1350px) {
   .topbar { flex-wrap: wrap; gap: 10px; padding: 8px 14px; }
   .topbar nav { display: none; flex-basis: 100%; flex-direction: column; gap: 0; order: 3; border-top: 1px solid var(--p5k-rule-2); }
