@@ -171,14 +171,14 @@ describe("style.css", () => {
     expect(css).not.toContain("outline: 1px solid");
   });
 
-  it("keeps the top bar on one line: the menu button up to 1350px, tight links to 1580px, a short username", () => {
+  it("keeps the top bar on one line: the menu button up to 1350px, tight links to 1600px, a short username", () => {
     // in this order, so the narrower rule wins over the wider one
-    const tight = css.search(/@media \(max-width: 1580px\) \{\n  \.topbar \{ gap: 14px; \}/);
+    const tight = css.search(/@media \(max-width: 1600px\) \{\n  \.topbar \{ gap: 14px; \}/);
     const narrow = css.search(/@media \(max-width: 1350px\) \{\n  \.topbar \{ flex-wrap: wrap;/);
     expect(tight).toBeGreaterThan(-1);
     expect(narrow).toBeGreaterThan(tight);
     // no tighter band between them: there the links ran together into one line of words
-    expect(css).not.toMatch(/@media \(max-width: (1000|1330|1400|1500)px\)/);
+    expect(css).not.toMatch(/@media \(max-width: (1000|1330|1400|1500|1580)px\)/);
     expect(rule(".topbar .user .username")).toContain("max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;");
     // the phone menu gives the name all its room, and a longer one ends in an ellipsis there
     // instead of pushing Log out (and the page) past the right edge
