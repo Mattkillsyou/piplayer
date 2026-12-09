@@ -861,8 +861,8 @@
   // 960 wide, as tall as the picture's own shape makes it; 960 by 540 when idle. A shot that falls
   // in the half second before a swap is put off by 600 ms, once, so it is never work in the way of
   // the frame the swap belongs in.
-  function shoot(again) {
-    if (armed && !again) {
+  function shoot(putOff) {
+    if (armed && !putOff) {
       setTimeout(shoot, 600, true);
       return;
     }
