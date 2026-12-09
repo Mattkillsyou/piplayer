@@ -29,7 +29,8 @@ What it shows, each as a line "ok" or "FAIL":
   - a Blob address plays with its sound on and no click, a data: picture loads, a service worker takes the page
   - the page is loaded again after its process dies, after the GPU process dies, after it stops answering, and
     after the site took the request for it and never answered; another page of the site that stops answering is
-    left alone (the console's pages wait on a person in confirm(), which looks the same)
+    left alone (the console's pages wait on a person in confirm(), which looks the same), and so is a page a person
+    went to while the one before it still loaded
   - window.close() from the site's page does not end the app: the window and the page come back
   - a second start leaves the one instance; Quit in the panel and Alt+F4 end the app with exit code 0, also
     while the page refuses to be left (beforeunload)
@@ -81,13 +82,17 @@ self.addEventListener('connect', (e) => {
 OTHER_PAGE = b"""<body style="background:#000"><script>
 onload = () => setTimeout(() => fetch('/report', { method: 'POST', body: '{"other": true}' }).then(() => { for (;;); }), 500);
 </script>"""
+# The page of the site a person leaves for that one while it still loads (a picture that never comes): the load
+# left behind has not failed, and nothing loads the player page over the one the person went to
+LEAVING_PAGE = b"""<body style="background:#000"><img src="/never" alt="">
+<script>setTimeout(() => { location.href = '/other'; }, 1000);</script>"""
 
 user32 = ctypes.windll.user32
 user32.GetForegroundWindow.restype = wintypes.HWND
 
 reports = queue.Queue()   # what the stand-in page posted
 elsewhere = []            # whatever reached the other origin: a connection, a request, a UDP packet
-site = {"broken": False, "stall": False, "next": b"", "elsewhere": 0}
+site = {"broken": False, "stall": False, "next": b"", "elsewhere": 0, "plays": 0}   # plays: requests for /play
 failures = []
 
 
@@ -117,6 +122,7 @@ class Site(Handler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/play":
+            site["plays"] += 1
             if site["stall"]:
                 site["stall"] = False
                 time.sleep(300)   # taken and never answered: the app has to give up on it and ask again
@@ -126,6 +132,10 @@ class Site(Handler):
                 self.answer(200, (HERE / "standin.html").read_bytes())
         elif path == "/other":
             self.answer(200, OTHER_PAGE)
+        elif path == "/leaving":
+            self.answer(200, LEAVING_PAGE)
+        elif path == "/never":
+            time.sleep(300)
         elif path == "/standin.js":
             self.answer(200, (HERE / "standin.js").read_bytes(), "text/javascript")
         elif path == "/sw.js":
@@ -400,13 +410,16 @@ def main():
         time.sleep(4)
         check("a redirect elsewhere is not followed", shows("6-redirect"))
         check("and the app goes back to the page", bool(next_report(20)))
-        # Another page of the site stops answering, and is left alone: a console page waiting on a person in
-        # confirm() looks the same. Its process is ended next, and the app goes back to the player page.
+        # Another page of the site, reached from a page left while it still loads, stops answering, and is left
+        # alone: a console page waiting on a person in confirm() looks the same. Its process is ended next, and the
+        # app goes back to the player page.
         site["next"] = b"other"
         other = next_report(10)
+        plays = site["plays"]
         time.sleep(70)
-        check("another page of the site that does not answer is left alone for 70 s",
-              bool(other and other.get("other")) and next_report(0.1) is None, f"there: {bool(other)}")
+        check("another page of the site that does not answer, reached from a page still loading, is left alone for 70 s",
+              bool(other and other.get("other")) and next_report(0.1) is None and site["plays"] == plays,
+              f"there: {bool(other)}, the player page asked for {site['plays'] - plays} times")
         killed = powershell(f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={app.pid}' | Where-Object {{ $_.CommandLine -like "
                             "'*--type=renderer*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }").split()
         check("the page is loaded again after its process died", bool(killed) and bool(next_report(20)), f"killed {killed}")

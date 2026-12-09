@@ -103,7 +103,7 @@
     if (next === 'reload') location.reload();
     if (next === 'redirect') location.href = '/redirect?to=navigation';
     if (next === 'close') window.close(); // the site's page may not end the app
-    if (next === 'other') location.href = '/other'; // another page of the site, which stops answering (shell_test.py)
+    if (next === 'other') location.href = '/leaving'; // pages of the site: one left while it loads, then one that stops answering (shell_test.py)
     if (next === 'veto') {
       // a page that refuses to be left, as the console's upload page does while an upload is busy
       window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'stay'; return 'stay'; };

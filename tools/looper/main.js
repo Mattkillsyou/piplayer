@@ -222,8 +222,9 @@ function open() {
   win = kiosk();
   win.on('close', () => { ending = true; });
   win.on('closed', () => { if (!ending) open(); });
-  // While the page will not load the window stays black, and the app tries again every 10 seconds.
-  win.webContents.on('did-fail-load', (e, code, description, url, isMainFrame) => { if (isMainFrame) retryLater(); });
+  // While the page will not load the window stays black, and the app tries again every 10 seconds. A load that was
+  // left for another (-3: a person went on to another page, or the app loads the page again) has not failed.
+  win.webContents.on('did-fail-load', (e, code, description, url, isMainFrame) => { if (isMainFrame && code !== -3) retryLater(); });
   win.webContents.on('render-process-gone', load);
   load();
 }
@@ -243,7 +244,9 @@ function start() {
   // looper gets neither. So the app asks the player page something every 15 seconds, and after three questions
   // in a row with no answer at all it ends the page's process: render-process-gone then loads the page again.
   // Only the player page: the console's pages wait on a person in confirm() and alert(), which looks the same.
-  // A load is watched too: one the site took and never answers ends in no error, so after four rounds it starts over.
+  // A load of the player page is watched too: one the site took and never answers ends in no error, and a page
+  // that hangs before its load event takes no new load, so after four rounds its process ends and it starts over.
+  // A console page may wait that long on a slow picture: it is left alone.
   let unanswered = 0;
   let loading = 0; // rounds in a row spent loading
   const answered = () => { unanswered = 0; };
@@ -251,8 +254,10 @@ function start() {
     const contents = win.webContents; // of the window there is now
     if (contents.isLoadingMainFrame()) {
       unanswered = 0;
-      if (++loading === 4) {
+      if (![HOME.href, ''].includes(contents.getURL())) loading = 0; // '': no page yet
+      else if (++loading === 4) {
         loading = 0;
+        contents.forcefullyCrashRenderer();
         load();
       }
     } else {
