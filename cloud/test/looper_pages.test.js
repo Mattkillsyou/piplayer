@@ -96,12 +96,12 @@ describe("GET /play", () => {
 });
 
 describe("GET /play-sw.js", () => {
-  it("is public and answers the file or 404, never a redirect to sign in", async () => {
+  it("is public and answers the worker file as JavaScript, never a redirect to sign in", async () => {
     const res = await new Client().get("/play-sw.js");
-    expect([200, 404]).toContain(res.status);
+    expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-cache");
     expect(res.headers.get("set-cookie")).toBeNull();
-    if (res.status === 200) expect(res.headers.get("content-type")).toMatch(/javascript/);
+    expect(res.headers.get("content-type")).toMatch(/javascript/);
   });
 
   it("answers the asset /play-sw.js as it is: status, body and content type, never cached blind, no wider scope", async () => {
