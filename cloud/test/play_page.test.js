@@ -216,6 +216,64 @@ describe("play.js: the sync query", () => {
   });
 });
 
+describe("play.js: what one answer for a piece means", () => {
+  it("a 206 of exactly the length asked for is stored; one of any other length stops", () => {
+    expect(play.pieceEnd(206, 100, 100)).toBe("store");
+    expect(play.pieceEnd(206, 99, 100)).toBe("stop");
+    expect(play.pieceEnd(206, 101, 100)).toBe("stop");
+  });
+
+  it("403 is a playlist that changed, 400, 404 and 416 fail the file, anything else stops until the next sync", () => {
+    expect(play.pieceEnd(403, 0, 100)).toBe("changed");
+    for (const status of [400, 404, 416]) expect(play.pieceEnd(status, 0, 100), String(status)).toBe("failed");
+    // 0 is no answer at all; a 200 is the whole file where a piece was asked for
+    for (const status of [0, 200, 401, 408, 429, 500, 502, 503]) expect(play.pieceEnd(status, 100, 100), String(status)).toBe("stop");
+  });
+});
+
+describe("play.js: a sync answer that ends the device", () => {
+  it("is a 401 that says Invalid device token, and nothing else", () => {
+    expect(play.gone(401, { detail: "Invalid device token" })).toBe(true);
+    expect(play.gone(401, { detail: "Missing bearer token" })).toBe(false);
+    expect(play.gone(401, null)).toBe(false);
+    expect(play.gone(403, { detail: "Invalid device token" })).toBe(false);
+    expect(play.gone(500, { detail: "Invalid device token" })).toBe(false);
+  });
+});
+
+describe("play.js: a command of the console", () => {
+  // `answer` as the page posts it: each result kept, and `arrives` says whether the console got it
+  const post = (arrives) => {
+    const results = [];
+    return { results, answer: async (result) => { results.push(result); return arrives; } };
+  };
+
+  it("force-sync answers queued resync and syncs again at once", async () => {
+    for (const arrives of [true, false]) {
+      const p = post(arrives);
+      expect(await play.obey("force-sync", p.answer)).toBe("sync");
+      expect(p.results).toEqual(["queued resync"]);
+    }
+  });
+
+  it("restart-mpv answers executing mpv restart and reloads only once the console has the answer", async () => {
+    let p = post(true);
+    expect(await play.obey("restart-mpv", p.answer)).toBe("reload");
+    expect(p.results).toEqual(["executing mpv restart"]);
+    p = post(false);
+    expect(await play.obey("restart-mpv", p.answer)).toBeNull(); // the next sync hands it over again
+    expect(p.results).toEqual(["executing mpv restart"]);
+  });
+
+  it("anything else is answered unknown command, and nothing follows", async () => {
+    for (const command of ["reboot", "update-player", "projector-on", "ir-learn:power", "constructor"]) {
+      const p = post(true);
+      expect(await play.obey(command, p.answer), command).toBeNull();
+      expect(p.results).toEqual([`unknown command: ${command}`]);
+    }
+  });
+});
+
 // The worker run as a browser runs it: its listeners caught, and caches, fetch and self stood in for.
 // `net` answers the worker's fetches; `kept` is the cache "looper-v1" (path -> Response).
 async function worker(net, cacheNames = ["looper-v1"]) {
@@ -470,6 +528,22 @@ describe("the page's files as the server sends them", () => {
     expect(frame.match(/class="masthead"/g)).toHaveLength(1);
     expect(frame).toMatch(/<header class="masthead">\s*<svg viewBox="0 0 64 64"[\s\S]*>MATT BROWN'S<[\s\S]*>PROJECTION5000<[\s\S]*<\/header>/);
     expect(await text("/static/play.js")).toContain("idle.appendChild(document.querySelector('.masthead').cloneNode(true))");
+  });
+
+  it("play.js keeps to the rules of contracts B4 it holds outside its plain functions", async () => {
+    const js = await text("/static/play.js");
+    for (const rule of [
+      "cache: 'no-store', credentials: 'omit'", // every device call: never a cached answer, never the console's cookie
+      "Authorization: 'Bearer ' + device.token",
+      "register('/play-sw.js', { scope: '/play' })",
+      "api('media/' + encodeURIComponent(item.filename)", // the page's own origin, never the manifest's url
+      "setInterval(sync, 30000)",
+      "Math.max(15, shotEvery)", // a screenshot at most every 15 seconds
+      "postMessage('refresh')",
+      "if (gone(got.status, got.body))",
+      "const then = await obey(cmd.command, answer)",
+      "const end = pieceEnd(",
+    ]) expect(js).toContain(rule);
   });
 
   it("the three files keep to what Chrome 102 runs, write a name as text only, and hold no dash", async () => {

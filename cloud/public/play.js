@@ -103,8 +103,37 @@
     return q.toString();
   }
 
+  // What one answer for a piece means: 'store' (a 206 with as many bytes as were asked for),
+  // 'changed' (403: the file is not in the playlist the server now serves), 'failed' (400, 404,
+  // 416: the server will never give it) or 'stop' (anything else, no answer at all included: go on
+  // from this piece after the next sync).
+  function pieceEnd(status, length, asked) {
+    if (status === 206) return length === asked ? 'store' : 'stop';
+    if (status === 403) return 'changed';
+    return status === 400 || status === 404 || status === 416 ? 'failed' : 'stop';
+  }
+
+  // Whether a sync answer says the device is gone from the console: a 401 that says so, and
+  // nothing else. Any other failure, a 401 with another body included, plays on.
+  const gone = (status, body) => status === 401 && !!body && body.detail === 'Invalid device token';
+
+  // A command of the console, answered through `answer` (the result, in the Pi player's words of
+  // player/player/commands.py; it says whether the console has it). What follows: 'sync' again at
+  // once, 'reload', or null. The reload waits until the console has the answer: one that did not
+  // arrive leaves the command open, and the next sync hands it over again, so a command makes at
+  // most one reload.
+  async function obey(command, answer) {
+    if (command === 'force-sync') {
+      await answer('queued resync');
+      return 'sync';
+    }
+    if (command === 'restart-mpv') return (await answer('executing mpv restart')) ? 'reload' : null;
+    await answer('unknown command: ' + command);
+    return null;
+  }
+
   if (typeof document === 'undefined') { // the tests: no page to run
-    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, nextIndex, syncError, syncQuery };
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
     return;
   }
 
@@ -622,11 +651,10 @@
       const [a, b] = all[i];
       // The page's own origin, never the manifest's url: in dev that names another origin, which the CSP refuses.
       const got = await api('media/' + encodeURIComponent(item.filename), { headers: { Range: 'bytes=' + a + '-' + b } },
-        (res) => (res.status === 206 ? res.blob() : res.status), 600000).catch(() => 0);
-      if (got === 403) return 'changed';
-      if (got === 400 || got === 404 || got === 416) return 'failed';
-      if (!(got instanceof Blob) || got.size !== b - a + 1) return 'stop';
-      if (!(await write((s) => s.put(got, item.sha256 + ':' + i)))) return 'space';
+        (res) => Promise.resolve(res.status === 206 && res.blob()).then((blob) => ({ status: res.status, blob })), 600000).catch(() => ({ status: 0 }));
+      const end = pieceEnd(got.status, got.blob ? got.blob.size : 0, b - a + 1);
+      if (end !== 'store') return end;
+      if (!(await write((s) => s.put(got.blob, item.sha256 + ':' + i)))) return 'space';
     }
     if (await checks(item)) return (await write((s) => s.put(true, item.sha256 + ':ok'))) ? 'ok' : 'space';
     await write((s) => s.delete(span(item.sha256)));
@@ -729,18 +757,13 @@
     return new Promise(() => {});
   }
 
-  // A command of the console, answered in the Pi player's words (player/player/commands.py). The page
-  // reloads only once the console has the answer, so a command makes at most one reload: an answer
-  // that did not arrive leaves the command open, and the next sync hands it over again.
+  // A command of the console: obey() says what the page answers and what follows.
   async function run(cmd) {
     const answer = (result) => api('commands/' + cmd.id + '/result', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ result }) },
       (res) => res.status === 200).catch(() => false);
-    if (cmd.command === 'force-sync') {
-      await answer('queued resync');
-      syncAgain = true;
-    } else if (cmd.command === 'restart-mpv') {
-      if (await answer('executing mpv restart')) await leave();
-    } else await answer('unknown command: ' + cmd.command);
+    const then = await obey(cmd.command, answer);
+    if (then === 'sync') syncAgain = true;
+    else if (then === 'reload') await leave();
   }
 
   async function sync() {
@@ -753,7 +776,7 @@
       const c = on || up; // what is cued at the start counts as on screen: it will be, in a moment
       const query = syncQuery(c && { index: c.index, filename: c.item.filename }, syncError(shown, wanted(), unplayable, failed), looper);
       const got = await api('sync/' + encodeURIComponent(device.device_id) + '?' + query, null, (res) => res.json().then((body) => ({ status: res.status, body })));
-      if (got.status === 401 && got.body && got.body.detail === 'Invalid device token') {
+      if (gone(got.status, got.body)) {
         // The device is gone from the console: back to the sign-in screen. What is stored stays;
         // the next device's first switch deletes what it does not use.
         localStorage.removeItem('looper.device');
