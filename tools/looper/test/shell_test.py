@@ -27,9 +27,9 @@ What it shows, each as a line "ok" or "FAIL":
   - permissions are refused, except kept storage; so are a download the page starts (no Save dialog) and a paste
     by script
   - a Blob address plays with its sound on and no click, a data: picture loads, a service worker takes the page
-  - the page is loaded again after its process dies, after it stops answering, and after the site took the
-    request for it and never answered; another page of the site that stops answering is left alone (the console's
-    pages wait on a person in confirm(), which looks the same)
+  - the page is loaded again after its process dies, after the GPU process dies, after it stops answering, and
+    after the site took the request for it and never answered; another page of the site that stops answering is
+    left alone (the console's pages wait on a person in confirm(), which looks the same)
   - window.close() from the site's page does not end the app: the window and the page come back
   - a second start leaves the one instance; Quit in the panel and Alt+F4 end the app with exit code 0, also
     while the page refuses to be left (beforeunload)
@@ -410,6 +410,10 @@ def main():
         killed = powershell(f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={app.pid}' | Where-Object {{ $_.CommandLine -like "
                             "'*--type=renderer*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }").split()
         check("the page is loaded again after its process died", bool(killed) and bool(next_report(20)), f"killed {killed}")
+        # A display driver that resets ends the GPU process: the video on screen fails with it, and the page goes on answering
+        killed = powershell(f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={app.pid}' | Where-Object {{ $_.CommandLine -like "
+                            "'*--type=gpu-process*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }").split()
+        check("the page is loaded again after the GPU process died", bool(killed) and bool(next_report(20)), f"killed {killed}")
         site["next"] = b"hang"
         hanging = next_report(10)
         began = time.monotonic()

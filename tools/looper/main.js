@@ -257,6 +257,14 @@ function start() {
     }
   }, 15000);
 
+  // When the GPU process dies (a display driver resets or is updated) the video on screen fails with it, while the
+  // page goes on answering, and the page may pass over a healthy file for that error: the player page is loaded
+  // again. Chromium bounds how often: it draws without the GPU after its third death, and ends the app after the
+  // sixth (Electron 45; the ninth in 26), each counted for about an hour.
+  app.on('child-process-gone', (e, details) => {
+    if (details.type === 'GPU' && !ending && win.webContents.getURL() === HOME.href) load();
+  });
+
   // A projector that is switched off and on again leaves and comes back as a display, in several steps:
   // put the window back once they are over.
   let settle;
