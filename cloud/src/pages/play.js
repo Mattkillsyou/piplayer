@@ -91,7 +91,7 @@ async function playRegister(ctx) {
   fail(409, "A device with that ID already exists");
 }
 
-// The asset as it is (public/play-sw.js; 404 until it exists), but never cached blind: a looper
+// The asset as it is (public/play-sw.js), but never cached blind: a looper
 // must find a new worker at its next start. No Service-Worker-Allowed header is needed, because a
 // script at the root may take the scope /play by itself.
 async function playServiceWorker(ctx) {
