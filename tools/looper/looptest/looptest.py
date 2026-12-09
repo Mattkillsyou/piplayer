@@ -1324,6 +1324,12 @@ def selfcheck(clips_folder):
     assert verdict(30, 300, only({(0, 1)}, 5 / 30)) == "PASS"                       # the clip getting going is not the baseline
     assert verdict(30, 300, loops=4) == "PASS" and clip(play(30, 300), 30, 300, 4)["verdict"] == "INVALID"   # four loops asked, three played
     assert clip([(i / 60, BLACK) for i in range(50)], 30, 300, 3)["verdict"] == "INVALID"
+    # The grab gets nothing for most of the half second before a join: the time across it can not
+    # be told, so the join is not clean, whatever kept the grab from it. A shorter gap that leaves
+    # three frames a side only makes the grab too slow there to be sure.
+    blind = clip([c for c in play(30, 300) if not 10.0 < c[0] < 10.47], 30, 300, 3)
+    assert blind["verdict"] == "FAIL" and blind["reason"] == "at 1 of 2 joins: 1 with too few frames to tell the time across", blind
+    assert clip([c for c in play(30, 300) if not 10.05 < c[0] < 10.45], 30, 300, 3)["verdict"] == "BASELINE DIRTY"
     # A frame number going backwards away from the joins is the player too: an old frame flashed up,
     # or the last 0.67 s played again before every loop point, just outside the join's own second.
     back = clip(play(30, 300, only({(1, 200)}, [(200, f), (197, f)])), 30, 300, 3)
