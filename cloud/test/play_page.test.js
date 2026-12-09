@@ -546,7 +546,7 @@ describe("the page's files as the server sends them", () => {
     ]) expect(js).toContain(rule);
   });
 
-  it("the three files keep to what Chrome 102 runs, write a name as text only, and hold no dash", async () => {
+  it("the three files hold none of the newer features the brief names (Chrome 102), write a name as text only, and hold no dash", async () => {
     const js = `${await text("/static/play.js")}\n${await text("/play-sw.js")}`;
     const css = await text("/static/play.css");
     expect(js).not.toMatch(/AbortSignal\.(timeout|any)|\.toSorted\(|\.toReversed\(|\.toSpliced\(|\.with\(|Object\.groupBy|Map\.groupBy|Promise\.withResolvers|Array\.fromAsync|URL\.canParse|structuredClone\(.*transfer/);
@@ -557,7 +557,7 @@ describe("the page's files as the server sends them", () => {
     for (const [name, body] of [["play.js and play-sw.js", js], ["play.css", css]]) expect(body, name).not.toMatch(/\u2014|\s\u2013\s/);
   });
 
-  it("the sync query is one the device API takes, and the card gets its status, file, version and model from it", async () => {
+  it("the sync query is one the device API takes, and the devices row gets its status, file, version and model from it", async () => {
     const d = await computer("Front window");
     expect(d.device_id).toMatch(/^front-window-[a-z0-9]{4}$/);
     let res = await sync(d, play.syncQuery({ index: 2, filename: "c.mp4" }, "cannot play: b.mp4", { platform: "win32", version: "1.0.0" }));
