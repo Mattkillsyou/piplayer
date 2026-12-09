@@ -857,8 +857,14 @@
     });
   }
 
-  // 960 wide, as tall as the picture's own shape makes it; 960 by 540 when idle.
-  function shoot() {
+  // 960 wide, as tall as the picture's own shape makes it; 960 by 540 when idle. A shot that falls
+  // in the half second before a swap is put off by 600 ms, once, so it is never work in the way of
+  // the frame the swap belongs in.
+  function shoot(again) {
+    if (armed && !again) {
+      setTimeout(shoot, 600, true);
+      return;
+    }
     setTimeout(shoot, Math.max(15, shotEvery) * 1000);
     const el = on && (on.picture ? img : on.s.v);
     const w = el ? el.videoWidth || el.naturalWidth : 0, h = el ? el.videoHeight || el.naturalHeight : 0;
