@@ -1209,11 +1209,16 @@ def judge(path, restamp):
     <run>.json), without playing it. `restamp` is for a run the kit kept before its stamps were
     the grabber's own: they are when each capture reached the script, which was late. The
     recording beside it (<run>.strip.mkv) holds the grabber's time for every grab, and gdigrab,
-    which made them all, took its picture between that time and the next grab's."""
+    which made them all, took its picture between that time and the next grab's. Such a run's
+    captures carry no third figure (how long before its stamp the picture may have been taken),
+    so it is restamped whether asked or not: its own stamps can make a frame look HELD that was
+    not, and the stamp check does not always catch them."""
     stem = str(path).removesuffix(".caps.json").removesuffix(".json")
     told = json.loads(Path(stem + ".json").read_text())
     caps = [tuple(c) for c in json.loads(Path(stem + ".caps.json").read_text())]
-    if restamp:
+    if restamp or caps and len(caps[0]) < 3:
+        if not Path(stem + ".strip.mkv").exists():
+            raise SystemExit(f"{stem}.strip.mkv is missing: only the recording holds the grabber's times for this run's captures")
         times = sorted(float(x) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
                                                          "-of", "csv=p=0", stem + ".strip.mkv"], capture_output=True, text=True, check=True).stdout.split())
         caps = [(b, c[1], b - a) for c, a, b in zip(caps, times, times[1:])]
@@ -1440,6 +1445,26 @@ def selfcheck(clips_folder):
     for behind in (1, 2, 3):
         late = clip([(later[0], now[1]) for now, later in zip(true, true[behind:])], 30, 300, 10)
         assert late["verdict"] == "INVALID" and "stamps are late" in late["reason"] and late["stamp_fit_ms"][behind] == min(late["stamp_fit_ms"]), late
+    # A run kept before the stamps were the grabber's own: its captures carry no third figure, and
+    # their times are when each reached the script. A read held up at a join makes the last frame
+    # before it look HELD, and the stamp check can not tell. judge takes the times from the run's
+    # recording then, asked or not (gdigrab's: each grab's picture from between two of its times).
+    seen = play(30, 300)
+    kept = [(seen[633][0] + (i - 628) / 5000 if 628 <= i < 633 else t + 0.002, v) for i, (t, v) in enumerate(seen)]
+    as_kept = clip(kept, 30, 300, 3)
+    assert as_kept["verdict"] == "FAIL" and as_kept["points"][0]["held"][0][0] == 299, as_kept
+    with tempfile.TemporaryDirectory() as folder:
+        stem = os.path.join(folder, "kept")
+        Path(stem + ".json").write_text(json.dumps({"clip": "made-up", "method": "loop", "loops": 3, "fps": 30, "frames": 300}))
+        Path(stem + ".caps.json").write_text(json.dumps(kept))
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=256x128:r=60", "-frames:v", str(len(kept) + 1),
+                        "-c:v", *encoder(), "-y", stem + ".strip.mkv"], check=True)
+        out, sys.stdout = sys.stdout, io.StringIO()   # judge prints its summary line
+        try:
+            rejudged = judge(stem + ".caps.json", False)
+        finally:
+            sys.stdout = out
+    assert "FAIL" not in rejudged["verdict"] and rejudged["held_at_loop"] == 0 and rejudged["captures"] == as_kept["captures"], rejudged
     # A grabber that takes time over a grab: the picture was taken somewhere in the 16.7 ms before
     # its stamp. A frame up 100 ms is six captures; they prove 83 ms on screen if each is the moment
     # of its stamp, and only 67 if not, which is not HELD, and the 67 ms lost across the join are
