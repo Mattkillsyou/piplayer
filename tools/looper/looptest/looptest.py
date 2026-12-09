@@ -428,6 +428,7 @@ def analyse(caps, items, loops):
     wide = [c[2] if len(c) > 2 else 0 for c in caps]
     values = [c[1] for c in caps]
     between = [(b - a) * 1000 for a, b in zip(at, at[1:])]
+    apart = [x + w * 1000 for x, w in zip(between, wide)]   # how far apart two captures' pictures can be: the earlier's grab as well
     still = NEAR * 1000   # a frame due this long or longer is a picture: it fills half a join's second by itself
     blind = {due: unseen(at, wide, due) for due in set(order.due)}
 
@@ -498,7 +499,7 @@ def analyse(caps, items, loops):
              "back": sum(r["back"] for r in playing[lo:hi]),
              "black": sum(v == BLACK for v in values[i:j]), "unreadable": sum(v == UNREADABLE for v in values[i:j]),
              "unseen_ms": round(max([max(blind[due][i:j], default=0) for due in dues] + [blind[r["due"]][r["a"]] for r in here if r["due"] >= still], default=0), 1),
-             "grab_gap_ms": round(max(between[max(i - 1, 0):j], default=0), 1)}
+             "grab_gap_ms": round(max(apart[max(i - 1, 0):j], default=0), 1)}
         # Time across the middle against the frame numbers: how far the frames of the second
         # half came up from where their numbers put them, less the same for the first half.
         # The middle one of each, so a few frames late or early on a side do not move it. A
@@ -1429,6 +1430,9 @@ def selfcheck(clips_folder):
     assert quick["verdict"] == "FAIL" and quick["points"][0]["held"] == [[299, 6, 66.7]] and quick["unseen_ms"] == 66.7, quick
     assert "time lost" in quick["reason"] and quick["points"][0]["shift_proven_ms"] == 50, quick
     assert wide["verdict"] == "PASS" and wide["points"][0]["held"] == [] and wide["points"][0]["shift_proven_ms"] == 33.3 and wide["unseen_ms"] == 100, wide
+    # Nor is it sure to see black shorter than two grabs: the picture before it can be from the
+    # start of its grab, and the one after from the end of the next.
+    assert quick["grab_gap_ms"] == 16.7 and wide["grab_gap_ms"] == 33.3 and "black longer than 33 ms" in summary(wide), wide
     shifted = clip([(later[0], now[1], later[0] - now[0]) for now, later in zip(true, true[1:])], 30, 300, 10)
     assert shifted["verdict"] == "BASELINE DIRTY" and shifted["baseline"]["held"] == 0, shifted
     # gdigrab's captures: each handed on when the next grab starts, with that start as its stamp.
