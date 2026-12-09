@@ -53,10 +53,15 @@ body { background: var(--ground); color: var(--body); font-family: var(--sans); 
 #play-stage img { object-fit: contain; }
 #play-stage .on { z-index: 1; }
 
-/* Nothing to play: STANDING BY and the computer's name. */
+/* Nothing to play: the setup screen's masthead, STANDING BY and the computer's name, sized to the
+   window. In one 960 wide, the screenshot's width, the masthead has the setup screen's own sizes. */
 #play-idle { z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
              box-sizing: border-box; padding: 16px; text-align: center; }
-#play-idle div { font-family: var(--display); font-weight: 700; font-size: 6vw; line-height: 1.15; color: var(--phosphor); }
+#play-idle .masthead { gap: 2.083vw; margin: 0 0 3.333vw; text-align: left; }
+#play-idle .masthead svg { width: 6.667vw; height: 6.667vw; }
+#play-idle .eyebrow { font-size: 1.5625vw; }
+#play-idle .wordmark { font-size: 3.125vw; }
+#play-idle > div { font-family: var(--display); font-weight: 700; font-size: 6vw; line-height: 1.15; color: var(--phosphor); }
 #play-idle p { margin: 2vw 0 0; max-width: 100%; font-size: 2.4vw; color: var(--body); overflow-wrap: anywhere; }
 
 /* A plain browser needs one click for sound and full screen. While the button is shown the pointer

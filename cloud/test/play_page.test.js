@@ -416,6 +416,13 @@ describe("the page's files as the server sends them", () => {
     expect(fonts.sort()).toEqual(KEPT.filter((p) => p.includes("/fonts/")).sort());
   });
 
+  it("the frame holds the one masthead the idle screen is made from (contracts E15)", async () => {
+    const frame = await text("/play");
+    expect(frame.match(/class="masthead"/g)).toHaveLength(1);
+    expect(frame).toMatch(/<header class="masthead">\s*<svg viewBox="0 0 64 64"[\s\S]*>MATT BROWN'S<[\s\S]*>PROJECTION5000<[\s\S]*<\/header>/);
+    expect(await text("/static/play.js")).toContain("idle.appendChild(document.querySelector('.masthead').cloneNode(true))");
+  });
+
   it("the three files keep to what Chrome 102 runs, write a name as text only, and hold no dash", async () => {
     const js = `${await text("/static/play.js")}\n${await text("/play-sw.js")}`;
     const css = await text("/static/play.css");

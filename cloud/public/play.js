@@ -219,9 +219,15 @@
   const slots = [0, 1].map(() => ({ v: add('video', { preload: 'auto', muted: true }), sha: null, url: null, first: null }));
   // decoding sync: the picture comes up whole in one frame, never a frame of black first
   const img = add('img', { alt: '', decoding: 'sync' });
+  // Nothing to play: the setup screen's masthead (the frame's own, so a start with no network has it
+  // too), STANDING BY and the computer's name.
   const idle = add('div', { id: 'play-idle', hidden: true });
+  const mast = idle.appendChild(document.querySelector('.masthead').cloneNode(true));
   idle.appendChild(document.createElement('div')).textContent = 'STANDING BY';
   const idleName = idle.appendChild(document.createElement('p'));
+  // The logo as a picture, for the screenshot: a canvas cannot draw an <svg> of the page.
+  const logo = new Image();
+  logo.src = 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(mast.querySelector('svg')));
 
   let shown = read('looper.manifest'); // the sync answer on screen
   let latest = null;                   // the newest sync answer of this page life
@@ -732,6 +738,24 @@
 
   let shotEvery = 60; // seconds: screenshot_interval_seconds of the last sync answer
 
+  // The idle screen as the window lays it out, scaled to the canvas: the logo, then each line of text
+  // in its own font, centred where it is centred and left where it starts.
+  function drawIdle(ctx) {
+    const k = ctx.canvas.width / innerWidth;
+    ctx.setTransform(k, 0, 0, k, 0, (ctx.canvas.height - innerHeight * k) / 2);
+    const box = (el) => el.getBoundingClientRect();
+    const r = box(mast.querySelector('svg'));
+    if (logo.naturalWidth) ctx.drawImage(logo, r.left, r.top, r.width, r.height);
+    ctx.textBaseline = 'middle';
+    idle.querySelectorAll('.eyebrow, .wordmark, #play-idle > div, #play-idle > p').forEach((el) => {
+      const css = getComputedStyle(el), b = box(el), centred = css.textAlign === 'center';
+      ctx.font = css.fontWeight + ' ' + css.fontSize + ' ' + css.fontFamily;
+      ctx.fillStyle = css.color;
+      ctx.textAlign = centred ? 'center' : 'left';
+      ctx.fillText(el.textContent, centred ? b.left + b.width / 2 : b.left, b.top + b.height / 2, b.width);
+    });
+  }
+
   // 960 wide, as tall as the picture's own shape makes it; 960 by 540 when idle.
   function shoot() {
     setTimeout(shoot, Math.max(15, shotEvery) * 1000);
@@ -741,14 +765,7 @@
     const ctx = canvas.getContext('2d');
     ctx.fillRect(0, 0, canvas.width, canvas.height); // black
     if (w && h) ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
-    else if (!on) {
-      ctx.fillStyle = '#fff';
-      ctx.textAlign = 'center';
-      ctx.font = '700 56px Silkscreen, monospace';
-      ctx.fillText('STANDING BY', 480, 270, 900);
-      ctx.font = '24px "Space Grotesk", sans-serif';
-      ctx.fillText(nameNow(), 480, 320, 900);
-    }
+    else if (!idle.hidden) drawIdle(ctx);
     canvas.toBlob((blob) => {
       if (!blob) return;
       const form = new FormData();
