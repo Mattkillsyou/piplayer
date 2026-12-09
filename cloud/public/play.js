@@ -295,6 +295,10 @@
       s.sha = null;
       if (c) spoiled(c);
     });
+    // A media key, the system's media controls or the browser's can pause the video on screen: it
+    // goes on at once. The page's own pauses all come once `on` has moved on, and a video that ran
+    // to its end stays on its last frame until the swap.
+    v.addEventListener('pause', () => { if (on && on.s === s && !v.ended && !v.error && !document.hidden) play(v); });
     // A video swapped out as it ends can still deliver its `ended` afterwards: that one is no loop point.
     v.addEventListener('ended', () => { if (on && on.s === s) loopPoint(); });
     v.addEventListener('timeupdate', () => { if (on && on.s === s && on.seconds && v.currentTime >= (s.first || 0) + on.seconds) loopPoint(); });
