@@ -406,7 +406,7 @@
     if (up && up.s) up.s.v.pause(); // what was cued before may be rehearsing, or have begun its head start
     if (up && up.url) URL.revokeObjectURL(up.url);
     up = c;
-    if (late) giveUpOn(c);
+    if (late) waitFor(c);
     if (c.picture) {
       source(item).then((url) => {
         if (up !== c) return URL.revokeObjectURL(url);
@@ -504,16 +504,19 @@
     if (up && up.ready) return swap();
     if (late) return;
     late = true;
-    if (up) giveUpOn(up);
+    if (up) waitFor(up);
   }
 
-  // The wait has an end: a file that is not ready ten seconds after its moment will not play. Not
-  // in a page nobody can see: there the browser decodes no picture and shows no frame, and the wait
-  // goes on until somebody can.
-  function giveUpOn(c) {
+  // The wait for what is not ready at its moment: the swap waits until it is. A video still loading
+  // its file is left to it, however long that takes (loading it again would start it over).
+  // Anything else still not ready ten seconds on (an event it waits for went missing) is cued
+  // again: a video from its first frame, in the same element. Slow is not broken: it is never named
+  // in sync_error. In a page nobody can see the wait goes on: there the browser decodes no picture
+  // and shows no frame.
+  function waitFor(c) {
     setTimeout(() => {
       if (up !== c || c.ready) return;
-      if (document.hidden) giveUpOn(c); else spoiled(c);
+      if (document.hidden || (c.s && !c.s.v.readyState)) waitFor(c); else cue(c.item, c.index);
     }, 10000);
   }
 
