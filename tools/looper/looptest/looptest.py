@@ -34,14 +34,16 @@ other second of the run (the baseline). A second is out of step when
     jumped, frames left out) than the frame numbers say it should after the half second before;
   - or two frames in a row both come up 50 ms or more off the timeline of the half second before
     (a stutter the player makes up again inside the half second), each proven more than 33 ms off;
-  - or a frame number goes backwards.
+  - or, at a join, a frame number goes backwards.
 
 A frame that is HELD belongs to every join it was still on screen at, however long before it came
 up, and a join across which the time can not be worked out is not clean.
 
 Verdicts. PASS: no black or unreadable capture during playback, no join out of step, and the grab
 fine enough at every join to be sure of seeing a frame up 100 ms too long. FAIL: a join shows
-black, or is out of step or unreadable, or a capture elsewhere is black or unreadable. BASELINE
+black, or is out of step or unreadable, or a capture elsewhere is black or unreadable, or a frame
+number goes backwards anywhere (a busy machine holds frames or leaves them out, it never brings an
+earlier one back: a stretch played again, or an item played twice or left out of a round). BASELINE
 DIRTY: the run proves nothing, because the grab was too slow to be sure, or because joins are out
 of step but so is the rest of the run. When seconds away from the joins are out of step and the
 joins can still be judged, the verdict says both: "FAIL, BASELINE DIRTY" when the joins stand out
@@ -558,7 +560,7 @@ def analyse(caps, items, loops):
     stuck = [r for r in base if r["held"] and r["k"] not in taken]
     counts = collections.Counter(r["n"] for r in base)
     at_loop = [w for w in points if wrong(w)]
-    dirty = [w for w in rest if w["out_ms"] or w["back"]]   # the machine out of step by itself
+    dirty = [w for w in rest if w["out_ms"]]   # the machine out of step by itself: it never brings an earlier frame back
     slow = [w["unseen_ms"] for w in points if w["unseen_ms"] > SURE]
     joined = sum(r["joins"] for r in turns)
     baseline = {
@@ -605,6 +607,7 @@ def analyse(caps, items, loops):
     also = "".join("; " + s for s in stray)
     elsewhere = (f"elsewhere {len(dirty)} of {len(rest)} seconds: {reasons[1]}"
                  + f", frames {baseline['recurring']} in half the times round or more" * bool(baseline["recurring"]))
+    here = f"at {len(at_loop)} of {len(points)} joins{which}: {reasons[0]}"
     if joined != loops * len(items) - 1:
         result.update(verdict="INVALID", reason=f"{joined} joins seen, {loops * len(items) - 1} expected")
     elif min(fit[own:]) + LATE < min(fit[:own]):
@@ -614,8 +617,12 @@ def analyse(caps, items, loops):
     elif any(w["black"] for w in points):
         # No busy machine turns the screen black: that is the join, whatever the baseline.
         result.update(verdict="FAIL" + ", BASELINE DIRTY" * bool(dirty), reason=f"{sum(w['black'] for w in points)} BLACK captures at a join" + also)
+    elif baseline["out_of_order"]:
+        # Nor does a busy machine bring an earlier frame back: a stretch played again, an item played
+        # twice or left out of a round is the player, however far from a join.
+        result.update(verdict="FAIL" + ", BASELINE DIRTY" * bool(dirty), reason=f"{baseline['out_of_order']} frames out of order away from the joins"
+                      + f"; {here}" * bool(at_loop) + f"; {elsewhere}" * bool(dirty) + also)
     elif at_loop:
-        here = f"at {len(at_loop)} of {len(points)} joins{which}: {reasons[0]}"
         if not dirty:
             result.update(verdict="FAIL", reason=here + also)
         elif stands_out(len(at_loop), len(points), len(dirty), len(rest)):
@@ -1294,8 +1301,12 @@ def selfcheck(clips_folder):
     assert verdict(30, 300, only({(0, 1)}, 5 / 30)) == "PASS"                       # the clip getting going is not the baseline
     assert verdict(30, 300, loops=4) == "PASS" and clip(play(30, 300), 30, 300, 4)["verdict"] == "INVALID"   # four loops asked, three played
     assert clip([(i / 60, BLACK) for i in range(50)], 30, 300, 3)["verdict"] == "INVALID"
+    # A frame number going backwards away from the joins is the player too: an old frame flashed up,
+    # or the last 0.67 s played again before every loop point, just outside the join's own second.
     back = clip(play(30, 300, only({(1, 200)}, [(200, f), (197, f)])), 30, 300, 3)
-    assert back["verdict"] == "PASS, BASELINE DIRTY" and back["baseline"]["out_of_order"] == 1, back
+    assert back["verdict"] == "FAIL" and back["reason"] == "1 frames out of order away from the joins", back
+    replay = clip(play(30, 300, lambda loop, n: [(299, f)] + [(m, f) for m in range(280, 300)] if n == 299 and loop < 2 else None), 30, 300, 3)
+    assert replay["verdict"] == "FAIL, BASELINE DIRTY" and replay["out_of_order_at_loop"] == 0 and replay["baseline"]["out_of_order"] == 2, replay
 
     # The loop point as a whole. A player makes a late frame's time up by leaving frames out, so
     # the frame is HELD and nothing is lost; a swap that comes late or early loses or jumps
@@ -1452,6 +1463,9 @@ def selfcheck(clips_folder):
     # An item that never shows is two joins gone by at once, and all its time jumped.
     gone = analyse(show(four, lambda loop, n: 0 if 900 <= n < 1200 else None), four, 3)
     assert gone["verdict"] == "FAIL" and gone["loop_points"] == 11 and gone["points"][1]["shift_ms"] == -10000 and gone["most_missing"] == 300, gone
+    # The first item played twice in one round: its second start is ten seconds from any join.
+    twice = analyse(show(four, lambda loop, n: [(299, f)] + [(m, f) for m in range(300)] if (loop, n) == (1, 299) else None), four, 3)
+    assert twice["verdict"] == "FAIL, BASELINE DIRTY" and twice["reason"].startswith("1 frames out of order away from the joins; elsewhere"), twice
 
     # The reference page's own figures: a floor and a schedule, never the screen's reading, and a
     # step that is too short shows as well as one that is too long.
