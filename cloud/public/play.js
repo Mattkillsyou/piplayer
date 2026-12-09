@@ -618,17 +618,18 @@
     if (now) cut();
   }
 
-  // A file that will not play: its element raised `error`, it could not be read, or it never got
-  // ready. One that has played to its end since its last error gets one more try, read afresh into
-  // a new element: a crash of the browser's graphics process breaks a healthy file just so, and a
-  // reload plays it again. Otherwise it is passed over, and named in sync_error, until the playlist
-  // changes or the page reloads; so a file that breaks every time cannot loop.
+  // A file that will not play: its element raised `error`, or it could not be read (one that is
+  // only slow is waited for, see waitFor). One that has played to its end since its last error gets
+  // one more try, read afresh into a new element: a crash of the browser's graphics process breaks
+  // a healthy file just so, and a reload plays it again. Otherwise it is passed over, and named in
+  // sync_error, until the playlist changes or the page reloads; so a file that breaks every time
+  // cannot loop.
   function spoiled(c) {
     if (c !== on && c !== up) return;
-    const sha = c.item.sha256, again = whole.delete(sha);
+    const sha = c.item.sha256, retry = whole.delete(sha);
     slots.forEach((s) => { if (s.sha === sha) s.sha = null; }); // no element that holds it is worth going back to
-    if (!again) unplayable.add(sha);
-    advance(again ? c.index - 1 : c.index, c === on);
+    if (!retry) unplayable.add(sha);
+    advance(retry ? c.index - 1 : c.index, c === on);
   }
 
   // ---- files: fetch, check, switch -------------------------------------------------------------------
