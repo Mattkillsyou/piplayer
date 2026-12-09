@@ -457,13 +457,15 @@ html[data-theme="light"] .wordmark { text-shadow: none; }
 .topbar .user .username { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-toggle { display: none; }
 
-/* compact rule: tighter tracking below 1500px (ten links plus the SD Flasher pill) */
-@media (max-width: 1500px) {
+/* compact rule: tighter tracking below 1580px (ten links plus the SD Flasher pill, beside a name
+   at its 12ch cap and a Windows scrollbar), and tighter still below 1330px, down to the menu button */
+@media (max-width: 1580px) {
   .topbar { gap: 14px; }
   .topbar nav a { padding: 0 7px; font-size: 11px; letter-spacing: 0.06em; }
 }
+@media (max-width: 1330px) { .topbar nav a { padding: 0 4px; letter-spacing: 0.02em; } }
 /* phone and narrow windows (iPad, half-screen, a small laptop): brand + menu button on one row;
-   nav and the user block drop into a stacked list. Below ~1240px the ten links no longer fit on
+   nav and the user block drop into a stacked list. Below ~1240px the links no longer fit on
    one line beside the brand and the user (Windows scrollbars included). */
 @media (max-width: 1240px) {
   .topbar { flex-wrap: wrap; gap: 10px; padding: 8px 14px; }
