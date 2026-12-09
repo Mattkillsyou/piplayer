@@ -509,8 +509,8 @@ def analyse(caps, items, loops, cut=False):
         # half came up from where their numbers put them, less the same for the first half.
         # The middle one of each, so a few frames late or early on a side do not move it. A
         # picture stands for its side alone: it came up once, and its seconds are in the numbers
-        # of whatever follows it. A picture that ends the run (cut short when the grab stops)
-        # still came up when its captures say.
+        # of whatever follows it. A picture that ends a run that is not cut is not playback, but
+        # it still came up when its captures say (a cut run's last frame is playback already).
         last = [valid[-1]] if not cut and valid[-1]["due"] >= still and c <= valid[-1]["start"] < c + half else []
         sides = [[r for r in on if r["due"] >= still] + playing[lo:mid], playing[mid:hi] + last]
         told = [len(side) >= 3 or any(r["due"] >= still for r in side) for side in sides]
