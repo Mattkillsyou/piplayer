@@ -1,8 +1,8 @@
 # Build tools/looper/dist/Projection5000-Looper-Setup.exe: the app packaged with Electron 45.6.1
 # (@electron/packager), smoke-tested, then the per-user installer (installer.iss, Inno Setup 6).
 # Usage (from any directory):  powershell -ExecutionPolicy Bypass -File tools\looper\build.ps1
-# The Electron zip (electron-v45.6.1-win32-x64.zip) is taken from C:\looper-electron\zips, or from the folder
-# $env:LOOPER_ELECTRON_ZIPS names; when that folder is not there the packager downloads the zip itself.
+# The Electron zip (electron-v45.6.1-win32-x64.zip) is taken from C:\looper-electron\zips; when that folder is
+# not there the packager downloads the zip itself.
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $electron = '45.6.1'
@@ -28,7 +28,7 @@ foreach ($file in 'Silkscreen-Regular.woff2', 'Silkscreen-Bold.woff2', 'SpaceGro
 }
 
 $options = @('--platform=win32', '--arch=x64', "--electron-version=$electron", '--icon=icon.ico')
-$zips = if ($env:LOOPER_ELECTRON_ZIPS) { $env:LOOPER_ELECTRON_ZIPS } else { 'C:\looper-electron\zips' }
+$zips = 'C:\looper-electron\zips'
 if (Test-Path $zips) { $options += "--electron-zip-dir=$zips" }
 & npm.cmd run pack -- @options
 if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
