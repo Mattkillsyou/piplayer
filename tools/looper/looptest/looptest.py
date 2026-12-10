@@ -1479,6 +1479,10 @@ def selfcheck(clips_folder):
             for k in (4, 5):
                 got = clip(play(60, 600, stutter(k, 60, 600, lead, 1 / 60), at=steady(60, phase)), 60, 600, 3)
                 assert got["verdict"] == "FAIL" and got["points"][0]["lag_ms"] == round(k * 1000 / 60, 1), (k, lead, phase, got)
+    # On ffmpeg's timer ticks the same four, just before a join, read only 57 ms off, proven with 7 ms
+    # to spare. A stutter of 67 ms must fail wherever the grab can prove it: a floor of 60 would let
+    # this one pass.
+    assert verdict(60, 600, stutter(4, 60, 600, 1, 1 / 60), at=ticks(0.3)) == "FAIL"
     # ddagrab here waits for the desktop to change and grabs it at once: two captures a moment after
     # each change, and one more a refresh or two later while nothing changes, as the trial's stamps
     # show. A frame came up just before its first capture, not half way from the capture before, so
@@ -1498,6 +1502,10 @@ def selfcheck(clips_folder):
             assert got["verdict"] == "FAIL" and got["points"][0]["lag_ms"] >= BEHIND, (dup, lead, got)
             assert verdict(30, 300, stutter(3, lead=lead), at=locked(dup)) == "FAIL", (dup, lead)
         assert verdict(60, 600, at=locked(dup)) == "PASS" and "FAIL" not in verdict(30, 300, only({(0, 299), (1, 299)}, 2 * f), at=locked(dup)), dup
+        # Ahead as well: frames 1 to 4 left out, and the 67 ms made up again by the next two, each 33 ms
+        # too long, which is allowed. No frame is HELD and the time across the join is kept: only frame 5
+        # coming up 67 ms early tells it.
+        assert verdict(60, 600, lambda loop, n: 0 if loop and 1 <= n <= 4 else 3 / 60 if loop and n in (5, 6) else None, at=locked(dup)) == "FAIL", dup
     for lead in (0, 1):
         assert verdict(30, 300, stutter(2, lead=lead), at=locked(1 / 60)) == "FAIL" == verdict(60, 600, stutter(4, 60, 600, lead, 1 / 60), at=locked(1 / 60)), lead
     # A grab in pairs that fall anywhere is not locked to the screen: a new frame shows up to a whole
