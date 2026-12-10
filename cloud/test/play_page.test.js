@@ -1,8 +1,8 @@
 // The player page's own files (public/play.js, play-sw.js, play.css). play.js hands the functions
 // that decide things to the test when there is no document: the piece ranges of a file, what to
-// fetch next, when to switch playlists, what to delete, how long an item is shown, where a video's
-// picture ends, whether a stored file's first bytes are of the class its name says, the text of
-// sync_error and the sync query. The service worker runs here whole, against stand-ins for its
+// fetch next, when to switch playlists, what to delete, how long an item is shown, whether a picture
+// is too big to show, where a video's picture ends, whether a stored file's first bytes are of the
+// class its name says, the text of sync_error and the sync query. The service worker runs here whole, against stand-ins for its
 // globals. What the server does with a computer is in computers.test.js, the page's frame in
 // looper_pages.test.js.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -146,6 +146,19 @@ describe("play.js: how an item is shown", () => {
     expect(clip({})).toEqual({ picture: false, seconds: null });
     expect(clip({ effective_duration_seconds: 5 })).toEqual({ picture: false, seconds: 5 });
     expect(clip({ filename: "gif.mp4" })).toEqual({ picture: false, seconds: null });
+  });
+
+  it("a picture over 100 MiB cannot play, whatever its name, a GIF too; a video of any size can", () => {
+    // a crafted WebP of 600 MB held the page's one thread for 32 s; one of 100 MiB errors in about 1.5 s
+    const MiB = 1048576, big = (filename, size_bytes, media_type = "image") => play.tooBig(item(SHA("d"), { filename, size_bytes, media_type }));
+    for (const name of ["d.webp", "d.jpg", "d.JPEG", "d.png", "d.bmp"]) {
+      expect(big(name, 100 * MiB), name).toBe(false);
+      expect(big(name, 100 * MiB + 1), name).toBe(true);
+      expect(big(name, 629145600), name).toBe(true);
+    }
+    expect(big("d.gif", 100 * MiB + 1, "video")).toBe(true); // a video to the console, a picture here
+    expect(big("d.gif", 3 * MiB, "video")).toBe(false);
+    expect(big("d.mp4", 5368709120, "video")).toBe(false);
   });
 });
 
@@ -677,6 +690,10 @@ describe("the page's files as the server sends them", () => {
       "transform: (part, out) => { alive(); out.enqueue(part); }",
       // slow is not broken: a copy not ready after 10 s is cued again, never named in sync_error
       "if (document.hidden || (c.s && !c.s.v.readyState)) waitFor(c); else cue(c.item, c.index);",
+      // but a picture is never read again while it loads: one slow to fail would start over each time and never fail
+      "function waitFor(c) {\n    if (c.picture) return;",
+      // a picture too big to show never reaches a decoder
+      "if (tooBig(item)) throw new Error('too big a picture');",
       // a screenshot due in the half second before a swap is put off by 600 ms, once
       "if (armed && !putOff) {",
       // no stored file reaches a decoder unless its first bytes are of the class its name says; 14 bytes, the WebP signature's length

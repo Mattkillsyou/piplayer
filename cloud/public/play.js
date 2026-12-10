@@ -68,6 +68,14 @@
     return { picture: false, seconds: eff };
   }
 
+  // A picture over 100 MiB cannot play. While the header of a WebP does not parse, Chromium copies
+  // all it has of the file again for every part that comes in, on the page's one thread: a crafted
+  // WebP of 600 MB held that thread for 32 s and one of 1.38 GB for minutes, and so does a valid one
+  // whose frame comes after a long chunk. One of 100 MiB errors in 1 to 1.5 s (Chrome 158, Electron
+  // 26 and 45). The bytes pick the decoder, not the name, so this holds for every picture, a GIF too.
+  const PICTURE_MAX = 104857600;
+  const tooBig = (item) => showing(item).picture && item.size_bytes > PICTURE_MAX;
+
   // Where a video's picture ends, in media seconds: at its duration, at the end of its cut-off
   // (`seconds` from its first frame's time `first`), or where its frames have shown the picture to
   // end (`tail`, none until it is learned), whichever comes first. `duration` is the end of the
@@ -166,7 +174,7 @@
   }
 
   if (typeof document === 'undefined') { // the tests: no page to run
-    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, endOf, seenAfter, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, tooBig, endOf, seenAfter, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
     return;
   }
 
@@ -262,9 +270,11 @@
   const pieces = (item) => store('readonly', (s) => ranges(item.size_bytes).map((r, i) => s.get(item.sha256 + ':' + i)));
   // An address a <video> or an <img> plays a stored file from: a Blob of its pieces, which the
   // browser reads off the disk as they are played. A file is never in memory whole. None is made for
-  // a file whose first bytes are not of the class its name says: it cannot play. Checked each time a
-  // stored file is read for the stage, so a file stored before the check came in is held to it too.
+  // a picture too big to show, or for a file whose first bytes are not of the class its name says:
+  // it cannot play. Checked each time a stored file is read for the stage, so a file stored before
+  // the checks came in is held to them too.
   const source = (item) => pieces(item).then(async (list) => {
+    if (tooBig(item)) throw new Error('too big a picture');
     if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, 14).arrayBuffer()))) throw new Error('not the class its name says');
     return URL.createObjectURL(new Blob(list, { type: list[0].type }));
   });
@@ -556,13 +566,15 @@
     if (up) waitFor(up);
   }
 
-  // The wait for what is not ready at its moment: the swap waits until it is. A video still loading
-  // its file is left to it, however long that takes (loading it again would start it over).
-  // Anything else still not ready ten seconds on (an event it waits for went missing) is cued
-  // again: a video from its first frame, in the same element. Slow is not broken: it is never named
-  // in sync_error. In a page nobody can see the wait goes on: there the browser decodes no picture
-  // and shows no frame.
+  // The wait for what is not ready at its moment: the swap waits until it is. A picture is left to
+  // its load, which ends in `load` or `error` however long it takes: read again, a file that is slow
+  // to fail would start over each time and never fail. So is a video still loading its file
+  // (loading it again would start it over). Any other video still not ready ten seconds on (an
+  // event it waits for went missing) is cued again, from its first frame, in the same element. Slow
+  // is not broken: it is never named in sync_error. In a page nobody can see the wait goes on: there
+  // the browser decodes no picture and shows no frame.
   function waitFor(c) {
+    if (c.picture) return;
     setTimeout(() => {
       if (up !== c || c.ready) return;
       if (document.hidden || (c.s && !c.s.v.readyState)) waitFor(c); else cue(c.item, c.index);
