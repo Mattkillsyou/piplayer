@@ -14,7 +14,8 @@ what it started. Nothing it asks of the app leaves this computer, also where the
 What it shows, each as a line "ok" or "FAIL":
   - the window fills the screen and is black with nothing on it while the page cannot be loaded; while no panel is
     open that holds to the bottom row (no taskbar over the picture)
-  - Esc opens the panel above the kiosk window and closes it again, also while the page cannot be loaded
+  - Esc opens the panel above the kiosk window and closes it again, also while the page cannot be loaded; the
+    panel's edge is its own square grey border, with no frame of Windows' own around it
   - the app tries again by itself: after a refused connection, an error page and a redirect elsewhere
   - window.looper is as agreed, and the site's page cannot change the display or the login item, or quit
   - a navigation elsewhere, window.open, a fetch, a picture, a frame and a redirect elsewhere are refused; so are
@@ -243,6 +244,13 @@ def brightest(image, box):
     return image.crop(box).convert("L").getextrema()[1]
 
 
+def edge(image, box):
+    """The colours of the 1 px ring just inside box."""
+    left, top, right, bottom = box
+    return ({image.getpixel((x, y)) for x in range(left, right) for y in (top, bottom - 1)}
+            | {image.getpixel((x, y)) for x in (left, right - 1) for y in range(top, bottom)})
+
+
 def next_report(seconds):
     try:
         return reports.get(timeout=seconds)
@@ -339,6 +347,12 @@ def main():
         time.sleep(1.5)
         check("Esc opens the panel, above the kiosk window", centred(rect) and shows("2-panel-cannot-load", rect, panel=True),
               str(rect))
+        # Windows 11 frames and rounds a window with a caption, in the accent colour under Electron 45: the edge of the
+        # panel as drawn must be its border (#727272), with the black window right outside it
+        drawn, outside = ImageGrab.grab(), rect and (rect[0] - 1, rect[1] - 1, rect[2] + 1, rect[3] + 1)
+        check("the panel's edge is its own square grey border, with no frame of Windows' own around it",
+              bool(rect) and edge(drawn, rect) == {(114, 114, 114)} and edge(drawn, outside) == {(0, 0, 0)},
+              rect and f"edge {sorted(edge(drawn, rect))[:4]}, outside {sorted(edge(drawn, outside))[:4]}")
         press(app.pid, VK_ESCAPE)
         check("Esc closes the panel", wait(lambda: not panel_of(app), 5))
         check("and the window is black again, to the bottom row", wait(lambda: shows("3-panel-closed"), 3))

@@ -147,9 +147,11 @@ function webPreferences() {
 
 function togglePanel() {
   if (panel) return panel.close();
+  // No caption style (thickFrame): with it Windows 11 frames the panel in a colour of its own (the account's accent
+  // under Electron 45, a grey over the panel's border under 26), rounds its corners and fades it in.
   panel = new BrowserWindow({
     ...middle({ width: 440, height: 348 }), parent: win, frame: false, resizable: false, minimizable: false,
-    maximizable: false, fullscreenable: false, backgroundColor: '#000', webPreferences: webPreferences(),
+    maximizable: false, fullscreenable: false, thickFrame: false, backgroundColor: '#000', webPreferences: webPreferences(),
   });
   panel.on('closed', () => { panel = null; });
   panel.loadFile(page('panel.html'));
