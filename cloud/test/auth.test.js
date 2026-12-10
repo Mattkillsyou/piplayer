@@ -225,13 +225,22 @@ describe("login / logout", () => {
   });
 
   it("logout passes a next the sign-in page accepts on to it, any other next goes to plain /login, and a token in the header still signs out", async () => {
+    // a path the URL parser turns into //host (another site, to a browser) is no path of this site
+    const offSite = ["/..//evil.example/play", "/%2e%2e//evil.example/play", "/./..//evil.example", "/..\\/evil.example"];
     for (const [next, location] of [["/play", "/login?next=%2Fplay"], ["/authorize?code=AB-CD", "/login?next=%2Fauthorize%3Fcode%3DAB-CD"],
-      ["//evil.example/play", "/login"], ["https://evil.example/play", "/login"], ["/\\evil.example", "/login"], ["play", "/login"], ["", "/login"]]) {
+      ["//evil.example/play", "/login"], ["https://evil.example/play", "/login"], ["/\\evil.example", "/login"], ["play", "/login"], ["", "/login"],
+      ...offSite.map((next) => [next, "/login"])]) {
       const c = new Client();
       await c.login("admin", "test1234");
       const r = await c.post("/logout", { csrf_token: await c.csrf("/dashboard"), next });
       expect([r.status, r.headers.get("location")], next).toEqual([303, location]);
       expect(c.cookie, next).toBeNull();
+    }
+    // the sign-in the same next reaches: it lands on the dashboard, never on that other site
+    for (const next of offSite) {
+      const c = new Client();
+      const r = await c.post("/login", { username: "admin", password: "test1234", csrf_token: await c.csrf("/login"), next });
+      expect([r.status, r.headers.get("location")], next).toEqual([303, "/dashboard"]);
     }
     const c = new Client();
     await c.login("admin", "test1234");

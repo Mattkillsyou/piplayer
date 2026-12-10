@@ -31,12 +31,15 @@ export function authBrand() {
 // Where to land after login (?next= on GET, the hidden next field on POST): a same-origin path
 // only, so the flasher's /authorize?code=... link survives the sign-in; anything else is dropped.
 // Re-serialised through the URL parser: a tab or newline ("/\t/evil.example") would otherwise
-// resolve off-origin in the browser, and a raw newline is not a valid Location header at all.
+// resolve off-origin in the browser, and a raw newline is not a valid Location header at all. What
+// the parser makes of it is held to the same rule: "/..//evil.example" comes out as
+// "//evil.example", another site's address to a browser.
 function nextPath(ctx, v) {
-  if (typeof v !== "string" || !/^\/(?![\/\\])/.test(v)) return "";
+  const local = (p) => typeof p === "string" && /^\/(?![\/\\])/.test(p);
+  if (!local(v)) return "";
   try {
-    const u = new URL(v, ctx.url.origin);
-    return u.origin === ctx.url.origin ? u.pathname + u.search : "";
+    const u = new URL(v, ctx.url.origin), p = u.pathname + u.search;
+    return u.origin === ctx.url.origin && local(p) ? p : "";
   } catch { return ""; }
 }
 
