@@ -51,8 +51,8 @@ cp "dist/$name-darwin-$cpu/LICENSE" "dist/$name-darwin-$cpu/LICENSES.chromium.ht
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-# Smoke test before anything is released: the built app plays its bundled clip twice, opens its kiosk window in
-# simple full screen (over the menu bar and the Dock) and exits 0.
+# Smoke test before anything is released: the built app plays its bundled clip twice, its kiosk window reports
+# simple full screen, and it exits 0.
 "$app/Contents/MacOS/$name" --smoke || { echo "app --smoke failed" >&2; exit 1; }
 echo "OK: $app --smoke exited 0"
 
