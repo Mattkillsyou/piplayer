@@ -78,8 +78,10 @@ The block row is the top 120 rows of the 1920x1080 frame, sixteen 120 px blocks:
 
 b10..b0 is the frame number, white for 1; parity is white when an odd number of the bits are. The
 four markers make a black frame, a white frame and a frame that is not the clip unreadable as a
-number. Below the row a white bar crosses the frame once per loop, so the loop point shows to the
-eye as well, on a noisy grey ground that makes the stream cost what a real upload costs to decode.
+number. A grab taken while the screen changed from one frame to the next holds rows of each: it is
+TORN, and left out as if it had not been taken. Below the row a white bar crosses the frame once
+per loop, so the loop point shows to the eye as well, on a noisy grey ground that makes the stream
+cost what a real upload costs to decode.
 
 Standard library only; ffmpeg and ffprobe on the PATH.
 """
@@ -126,7 +128,7 @@ BAND = BLOCK                 # the row is as tall as a block is wide
 STRIP_Y, STRIP_H = 32, 16    # the grab: 16 reader rows through the middle of the 80 px row
 GRAB_FPS = 60                # what ddagrab is asked for (--grab-fps)
 OUTPUT = None                # (adapter, output) for ddagrab when --output says so: else found by where the display is
-BLACK, UNREADABLE = -1, -2   # what a capture is when it is not a frame number
+BLACK, UNREADABLE, TORN = -1, -2, -3   # what a capture is when it is not a frame number (TORN: see read_strip)
 DARK, BRIGHT = 64, 160       # a block is black below DARK, white above BRIGHT, neither in between
 QUIET = 20                   # percent of the CPUs busy above which a run waits before it starts
 
@@ -148,24 +150,41 @@ def blocks(n):
     return [1, 0] + bits + [sum(bits) & 1, 0, 1]
 
 
-def read_strip(buf, numbers):
-    """The frame number in one 1280x16 grey grab of the row, or BLACK, or UNREADABLE. `numbers` holds
-    the numbers the playlist has: any other reads UNREADABLE.
-
-    Each block is the mean of its middle 40 columns, so the blur of scaling at its edges and a
-    grab torn part way down the strip (a mix of two frames, so some block comes out grey) can not
-    pass for a number."""
-    means = []
-    for c in range(COLS):
-        x = c * CELL + CELL // 4
-        means.append(sum(sum(buf[r * SW + x:r * SW + x + CELL // 2]) for r in range(STRIP_H)) / (STRIP_H * CELL // 2))
-    if max(means) < DARK:
-        return BLACK
+def read_blocks(means, numbers):
+    """The frame number sixteen block means show, or UNREADABLE."""
     if any(DARK <= m <= BRIGHT for m in means):
         return UNREADABLE
     seen = [int(m > BRIGHT) for m in means]
     n = int("".join(map(str, seen[2:2 + BITS])), 2)
     return n if seen == blocks(n) and n in numbers else UNREADABLE
+
+
+def read_strip(buf, numbers):
+    """The frame number in one 1280x16 grey grab of the row, or BLACK, UNREADABLE or TORN. `numbers`
+    holds the numbers the playlist has, in its order (Order.index, or a range): any other reads
+    UNREADABLE.
+
+    Each block is the mean of its middle 40 columns, so the blur of scaling at its edges can not
+    pass for a number. A grab taken while the screen changed (gdigrab's, now and then) holds the
+    rows of one frame over those of the next, and a block where the two differ comes out grey or
+    wrong: TORN when every row reads one of two frames that follow each other in the playlist, or
+    a mix of them (each block they share as it is), so it can be left out like a grab never taken.
+    Any other mix of rows stays UNREADABLE."""
+    rows = [[sum(buf[r * SW + x:r * SW + x + CELL // 2]) / (CELL // 2) for x in range(CELL // 4, SW, CELL)] for r in range(STRIP_H)]
+    means = [sum(column) / STRIP_H for column in zip(*rows)]
+    if max(means) < DARK:
+        return BLACK
+    n = read_blocks(means, numbers)
+    got = [read_blocks(row, numbers) for row in rows] if n == UNREADABLE else []
+    two = sorted(set(got) - {UNREADABLE})
+    if len(two) != 2:
+        return n
+    place = numbers if isinstance(numbers, dict) else {v: i for i, v in enumerate(numbers)}
+    if (place[two[1]] - place[two[0]]) % len(place) not in (1, len(place) - 1):
+        return n
+    shared = [(c, x) for c, (x, y) in enumerate(zip(*map(blocks, two))) if x == y]
+    mixed = all(v in two or all(row[c] > BRIGHT if x else row[c] < DARK for c, x in shared) for v, row in zip(got, rows))
+    return TORN if mixed else n
 
 
 # ---- clips ---------------------------------------------------------------------------------
@@ -413,9 +432,10 @@ def step_errors(at, shown):
 
 def analyse(caps, items, loops, cut=False):
     """The verdict and the measurements at every join from the captures: (seconds, value) or
-    (seconds, value, seconds). The value is a frame number, BLACK or UNREADABLE; the third, 0 when
-    left out, is how long before its stamp the capture's picture may have been taken (a grabber
-    that takes time over a grab). `items` is the playlist (see Order), `loops` how many times round.
+    (seconds, value, seconds). The value is a frame number, BLACK, UNREADABLE or TORN (left out, as
+    if that grab had not been taken: it only shows the screen changing); the third, 0 when left
+    out, is how long before its stamp the capture's picture may have been taken (a grabber that
+    takes time over a grab). `items` is the playlist (see Order), `loops` how many times round.
     `cut`: the grab stopped while the player played on (the app, measured until a second and a
     half after its last join), so what it shows to the end is playback, black and frozen frames too.
 
@@ -426,6 +446,8 @@ def analyse(caps, items, loops, cut=False):
     hold it could have missed is worked out too (see unseen). Stamps that are late by whole grabs
     can make a frame look HELD, so the run checks its own (see step_errors) and is INVALID then."""
     order = Order(items)
+    torn = sum(c[1] == TORN for c in caps)
+    caps = [c for c in caps if c[1] != TORN]
     shown = [i for i, c in enumerate(caps) if c[1] >= 0]
     if len(shown) < 3:
         return {"verdict": "INVALID", "reason": "no playback was seen: fewer than three captures show a frame number", "captures": len(caps)}
@@ -619,7 +641,7 @@ def analyse(caps, items, loops, cut=False):
         "loop_points": joined, "loops": loops, "items": len(items),
         # ms a step by which the captures miss the frame numbers: stamps as taken, then shifted back by 1, 2 and 3 captures.
         "stamp_fit_ms": [round(x, 2) for x in fit],
-        "black": values.count(BLACK), "unreadable": values.count(UNREADABLE),
+        "black": values.count(BLACK), "unreadable": values.count(UNREADABLE), "torn": torn,
         "held_at_loop": held_at_loop,
         "worst_held_ms": max((h[2] for w in points for h in w["held"]), default=0),
         "worst_shift_ms": max((w["shift_ms"] or 0 for w in points), key=abs, default=0),
@@ -696,7 +718,7 @@ def summary(r):
         b = r["baseline"]
         line += (f" joins {r['loop_points']}/{r['loops'] * r['items'] - 1}: held {r['held_at_loop']} (worst {r['worst_held_ms']:+.0f} ms),"
                  f" shift {spread([p['shift_ms'] for p in r['points'] if p['shift_ms'] is not None])} ms, black {r['black']},"
-                 f" unreadable {r['unreadable']}, most missing {r['most_missing']}; elsewhere held {b['held']} of {b['frames']}"
+                 f" unreadable {r['unreadable']}, torn {r.get('torn', 0)} (left out), most missing {r['most_missing']}; elsewhere held {b['held']} of {b['frames']}"
                  f" (worst {b['worst_over_ms']:+.0f} ms), {b['out_of_step']} of {b['seconds']} seconds out of step;"
                  f" {r.get('grabber', 'grab')} {r['grabs_per_s']}/s: sure to see a hold of {r['unseen_ms']:.0f} ms or more"
                  f" and black longer than {r['grab_gap_ms']:.0f} ms at every join")
@@ -1219,17 +1241,35 @@ def judge(path, restamp):
     which made them all, took its picture between that time and the next grab's. Such a run's
     captures carry no third figure (how long before its stamp the picture may have been taken),
     so it is restamped whether asked or not: its own stamps can make a frame look HELD that was
-    not, and the stamp check does not always catch them."""
+    not, and the stamp check does not always catch them.
+
+    A run kept before the reader knew a TORN grab has its torn grabs as UNREADABLE: those are read
+    again off the recording, each the recorded frame stamped where its picture may first have
+    been taken."""
     stem = str(path).removesuffix(".caps.json").removesuffix(".json")
     told = json.loads(Path(stem + ".json").read_text())
     caps = [tuple(c) for c in json.loads(Path(stem + ".caps.json").read_text())]
-    if restamp or caps and len(caps[0]) < 3:
-        if not Path(stem + ".strip.mkv").exists():
-            raise SystemExit(f"{stem}.strip.mkv is missing: only the recording holds the grabber's times for this run's captures")
-        times = sorted(float(x) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
-                                                         "-of", "csv=p=0", stem + ".strip.mkv"], capture_output=True, text=True, check=True).stdout.split())
-        caps = [(b, c[1], b - a) for c, a, b in zip(caps, times, times[1:])]
     items = [tuple(i) for i in told.get("playlist") or [(0, told["frames"], 1 / told["fps"])]]
+    kept, old = Path(stem + ".strip.mkv"), restamp or caps and len(caps[0]) < 3
+    if old and not kept.exists():
+        raise SystemExit(f"{kept} is missing: only the recording holds the grabber's times for this run's captures")
+    if kept.exists() and (old or any(c[1] == UNREADABLE for c in caps)):
+        times = sorted(float(x) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+                                                         "-of", "csv=p=0", str(kept)], capture_output=True, text=True, check=True).stdout.split())
+        if old:
+            caps = [(b, c[1], b - a) for c, a, b in zip(caps, times, times[1:])]
+        grabs = {bisect.bisect_left(times, c[0] - c[2] - 0.001): k for k, c in enumerate(caps) if c[1] == UNREADABLE}
+        grabs = {i: k for i, k in grabs.items() if i < len(times) and abs(times[i] - caps[k][0] + caps[k][2]) < 0.001}
+        if grabs:
+            numbers = Order(items).index
+            with subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(kept), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                  stdout=subprocess.PIPE) as raw:
+                for i in range(max(grabs) + 1):
+                    buf = raw.stdout.read(SW * STRIP_H)
+                    if i in grabs and len(buf) == SW * STRIP_H:
+                        t, _, wide = caps[grabs[i]]
+                        caps[grabs[i]] = (t, read_strip(buf, numbers), wide)
+                raw.kill()
     result = {k: told[k] for k in ("clip", "method", "electron", "grabber") if k in told}
     result.update(analyse(caps, items, told["loops"], cut=told.get("method") == "app"))
     print(summary(result), flush=True)
@@ -1257,8 +1297,19 @@ def selfcheck(clips_folder):
     flipped = blocks(77)
     flipped[5] ^= 1
     assert read_strip(strip(flipped), range(300)) == UNREADABLE              # one wrong block fails the parity
-    torn = strip(blocks(7))[:SW * 8] + strip(blocks(8))[:SW * 8]             # half the rows from each of two frames
-    assert read_strip(torn, range(300)) == UNREADABLE
+
+    # A grab taken as the screen changed: the rows of one frame over the next's (or between them, as
+    # gdigrab's real ones are), and a row that mixes the two. Rows of any other two do not pass.
+    def bands(*parts):   # (frame number, or None for black; rows) for each band, top down
+        return b"".join(strip(blocks(n))[:SW * k] if n is not None else bytes(SW * k) for n, k in parts)
+    assert read_strip(bands((7, 8), (8, 8)), range(300)) == TORN
+    assert read_strip(bands((255, 8), (254, 5), (255, 3)), range(300)) == TORN
+    assert read_strip(bands((299, 8), (0, 8)), range(300)) == TORN                # the loop point
+    mixed = bytes((a + b) // 2 for a, b in zip(bands((7, 1)), bands((8, 1))))
+    assert read_strip(bands((7, 7)) + mixed + bands((8, 8)), range(300)) == TORN
+    assert read_strip(bands((7, 8), (9, 8)), range(300)) == UNREADABLE          # 9 does not follow 7
+    assert read_strip(bands((7, 8), (None, 8)), range(300)) == UNREADABLE       # nor is black a frame
+    assert read_strip(bands((7, 6), (None, 4), (8, 6)), range(300)) == UNREADABLE   # nor black between them a mix
 
     # The row off a full screen of any size. The page scales the picture to the display, the grab
     # cuts the strip out where strip_region says and scales it to the reader's 1280: every number
@@ -1463,22 +1514,42 @@ def selfcheck(clips_folder):
     # their times are when each reached the script. A read held up at a join makes the last frame
     # before it look HELD, and the stamp check can not tell. judge takes the times from the run's
     # recording then, asked or not (gdigrab's: each grab's picture from between two of its times).
+    def kept_run(told, caps, grabs=None):
+        """judge on a run as run --keep leaves it: what it was told, its captures and, given what
+        each grab saw, its recording (a grab every 1/60 s), in a folder of its own."""
+        with tempfile.TemporaryDirectory() as folder:
+            stem = os.path.join(folder, "kept")
+            Path(stem + ".json").write_text(json.dumps(told))
+            Path(stem + ".caps.json").write_text(json.dumps(caps))
+            if grabs:
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{SW}x{STRIP_H}", "-framerate", "60", "-i", "-",
+                                "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-y", stem + ".strip.mkv"], input=b"".join(grabs), check=True)
+            out, sys.stdout = sys.stdout, io.StringIO()   # judge prints its summary line
+            try:
+                return judge(stem + ".caps.json", False)
+            finally:
+                sys.stdout = out
+
+    def grab(v):
+        return strip(blocks(v)) if v >= 0 else bytes(size) if v == BLACK else b"\x80" * size
+
     seen = play(30, 300)
+    looped = {"clip": "made-up", "method": "loop", "loops": 3, "fps": 30, "frames": 300}
     kept = [(seen[633][0] + (i - 628) / 5000 if 628 <= i < 633 else t + 0.002, v) for i, (t, v) in enumerate(seen)]
     as_kept = clip(kept, 30, 300, 3)
     assert as_kept["verdict"] == "FAIL" and as_kept["points"][0]["held"][0][0] == 299, as_kept
-    with tempfile.TemporaryDirectory() as folder:
-        stem = os.path.join(folder, "kept")
-        Path(stem + ".json").write_text(json.dumps({"clip": "made-up", "method": "loop", "loops": 3, "fps": 30, "frames": 300}))
-        Path(stem + ".caps.json").write_text(json.dumps(kept))
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=256x128:r=60", "-frames:v", str(len(kept) + 1),
-                        "-c:v", *encoder(), "-y", stem + ".strip.mkv"], check=True)
-        out, sys.stdout = sys.stdout, io.StringIO()   # judge prints its summary line
-        try:
-            rejudged = judge(stem + ".caps.json", False)
-        finally:
-            sys.stdout = out
+    rejudged = kept_run(looped, kept, [grab(v) for _, v in kept + kept[-1:]])
     assert "FAIL" not in rejudged["verdict"] and rejudged["held_at_loop"] == 0 and rejudged["captures"] == as_kept["captures"], rejudged
+    # A run kept before the reader knew a torn grab, its stamps as the captures came or the
+    # grabber's own (gdigrab's: the next grab's start, the picture up to 1/60 s before it): a grab
+    # torn between two frames 2.5 s before a join read UNREADABLE and failed the run. judge reads
+    # it again off the recording.
+    pictures = [grab(v) for _, v in seen + seen[-1:]]
+    pictures[480] = bands((seen[480][1], 8), (seen[480][1] + 1, 8))
+    for caps in ([(t + 0.002, v) for t, v in seen], [((i + 1) / 60, v, 1 / 60) for i, (_, v) in enumerate(seen)]):
+        caps[480] = (*caps[480][:1], UNREADABLE, *caps[480][2:])
+        mended = kept_run(looped, caps, pictures)
+        assert clip(caps, 30, 300, 3)["verdict"] == "FAIL" and "FAIL" not in mended["verdict"] and mended["torn"] == 1, mended
     # A grabber that takes time over a grab: the picture was taken somewhere in the 16.7 ms before
     # its stamp. A frame up 100 ms is six captures; they prove 83 ms on screen if each is the moment
     # of its stamp, and only 67 if not, which is not HELD, and the 67 ms lost across the join are
@@ -1517,9 +1588,13 @@ def selfcheck(clips_folder):
     luck = clip(play(30, 300, only({(3, 5), (17, 5), (8, 150), (22, 150)}, f + 0.1), loops=30), 30, 300, 30)
     assert luck["verdict"] == "BASELINE DIRTY" and luck["baseline"]["out_of_step"] == 2 and "at 2 of 29 joins" in luck["reason"], luck
     assert not stands_out(2, 29, 2, 270) and not stands_out(2, 29, 1, 270) and stands_out(3, 29, 1, 270) and stands_out(11, 11, 60, 108)
-    # A capture torn elsewhere is told beside what a loop point is blamed for.
+    # An unreadable capture elsewhere is told beside what a loop point is blamed for. A torn one is
+    # left out, as if that grab had not been taken: what the grab could miss is worked out without it.
     tears = clip(play(30, 300, lambda loop, n: [(n, f / 2), (UNREADABLE, f / 2)] if n == 150 or (loop, n) == (1, 5) else None), 30, 300, 3)
     assert tears["verdict"] == "FAIL" and tears["reason"] == "at 1 of 2 joins: 1 UNREADABLE captures; 3 UNREADABLE captures elsewhere", tears
+    rips = play(30, 300, lambda loop, n: [(n, f / 2), (TORN, f / 2)] if n == 150 or (loop, n) == (1, 5) else None)
+    ripped = clip(rips, 30, 300, 3)
+    assert ripped["verdict"] == "PASS" and ripped["torn"] == 4 and dict(ripped, torn=0) == clip([c for c in rips if c[1] != TORN], 30, 300, 3), ripped
 
     # A playlist: three clips whose numbers never overlap (30, 60 and 30 fps) and a picture for 5
     # seconds, three times round. Every join is judged as a loop point is.
