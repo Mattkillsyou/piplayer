@@ -460,7 +460,14 @@
     });
     v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });
     // A video swapped out as it ends can still deliver its `ended` afterwards: that one is no loop point.
-    v.addEventListener('ended', () => { if (on && on.s === s) loopPoint(); });
+    // One that comes well before the end its frames counted down to is a picture that ended before its
+    // duration, with no sound decoded behind it (a sound the browser cannot decode, AC-3 or DTS, or a
+    // duration longer than the frames): that end is learned too (loopPoint).
+    v.addEventListener('ended', () => {
+      if (!on || on.s !== s) return;
+      on.early = performance.now() < on.ends - 50;
+      loopPoint();
+    });
     v.addEventListener('timeupdate', () => { if (on && on.s === s && on.seconds && v.currentTime >= (s.first || 0) + on.seconds) loopPoint(); });
     if (hasFrames) {
       v.requestVideoFrameCallback(function frame(now, m) {
@@ -492,6 +499,7 @@
           c.seen = seenAfter(c.seen, m.mediaTime);
           const tail = tails[tailKey(c)];
           const left = (endOf(v.duration, s.first, c.seconds, tail && tail.end) - m.mediaTime) * 1000; // ms from this frame's coming up to the end
+          c.ends = m.expectedDisplayTime + left; // the display's clock, which a late callback does not move: see `ended`
           if (left <= 500) aim(now + left);
         }
       });
@@ -605,7 +613,7 @@
     if (on && !cutting) {
       spent.delete(on.item.sha256);
       retrying.delete(on.item.sha256);
-      if (on.seen && !on.unseen && mayEndEarly(on.s.v)) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);
+      if (on.seen && !on.unseen && (on.early || mayEndEarly(on.s.v))) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);
     }
     if (up && up.ready) return swap();
     if (late) return;
