@@ -34,6 +34,7 @@ ${csrf ? `<form id="play-form">
 <p id="play-error" role="alert"${viewer ? ">This account can only view; ask an admin to make it an editor" : " hidden>"}</p>
 ${session ? `<form id="play-signout" method="post" action="/logout">
 <input type="hidden" name="csrf_token" value="${session}">
+<input type="hidden" name="next" value="/play">
 <button class="btn secondary" type="submit">Sign out</button>
 </form>` : ""}
 </main>
@@ -98,18 +99,28 @@ describe("GET /play", () => {
     expect(await (await c.get("/play")).text()).toContain('<form id="play-form">');
   });
 
-  it("Sign out ends the session with the page's own form, no script needed; a viewer's too", async () => {
+  it("Sign out ends the session with the page's own form, no script needed, a viewer's too, and the sign-in after it comes back to /play (contracts E21)", async () => {
     for (const [username, password] of [["ed", "editor-pass"], ["vw", "viewer-pass"]]) {
       const c = new Client();
       expect((await c.login(username, password)).status, username).toBe(303);
-      const form = /<form id="play-signout" method="post" action="\/logout">\s*<input type="hidden" name="csrf_token" value="([^"]+)">/.exec(await (await c.get("/play")).text());
+      const form = /<form id="play-signout" method="post" action="\/logout">([\s\S]*?)<\/form>/.exec(await (await c.get("/play")).text());
       expect(form, username).not.toBeNull();
+      // what the browser posts: every field of the form
+      const fields = Object.fromEntries([...form[1].matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((m) => [m[1], m[2]]));
+      expect(Object.keys(fields), username).toEqual(["csrf_token", "next"]);
       const session = c.cookie;
-      const res = await c.post("/logout", { csrf_token: form[1] });
-      expect([res.status, res.headers.get("location")], username).toEqual([303, "/login"]);
+      const res = await c.post("/logout", fields);
+      expect([res.status, res.headers.get("location")], username).toEqual([303, "/login?next=%2Fplay"]);
       c.cookie = session; // the old cookie, sent again: the session is gone on the server
       expect((await c.get("/devices")).headers.get("location"), username).toMatch(/^\/login/);
       expect(lines(await (await c.get("/play")).text()), username).toBe(lines(playPage()));
+      // the sign-in page it lands on, as the kiosk window shows it: signing in there leads back to /play
+      const after = new Client();
+      const login = await (await after.get(res.headers.get("location"))).text();
+      expect(login, username).toContain('<input type="hidden" name="next" value="/play">');
+      const csrf_token = /<meta name="csrf-token" content="([^"]+)">/.exec(login)[1];
+      const back = await after.post("/login", { username, password, csrf_token, next: "/play" });
+      expect([back.status, back.headers.get("location")], username).toEqual([303, "/play"]);
     }
   });
 });

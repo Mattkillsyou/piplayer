@@ -113,11 +113,15 @@ async function loginSubmit(ctx) {
 
 // Clear-Site-Data "cache": the Library's previews are cached privately for a week under
 // sequential ids (/library/<id>/thumb); on a shared computer the next person could otherwise
-// open them from the cache without signing in.
+// open them from the cache without signing in. A `next` that nextPath accepts goes on to the
+// sign-in page (the player page's Sign out sends /play): in the app's kiosk window a sign-in
+// without it lands on /dashboard, and there is no address bar to get back. A body that is no form
+// (the token in X-CSRF-Token) still signs out.
 async function logout(ctx) {
+  const next = nextPath(ctx, str(await ctx.form().catch(() => new URLSearchParams()), "next"));
   await audit.log(ctx, "logout");
   await auth.destroySession(ctx);
-  const res = redirect("/login");
+  const res = redirect(next ? `/login?next=${encodeURIComponent(next)}` : "/login");
   res.headers.set("clear-site-data", '"cache"');
   return res;
 }

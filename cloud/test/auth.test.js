@@ -224,6 +224,23 @@ describe("login / logout", () => {
     expect(rows).toEqual([{ username: "admin" }]);
   });
 
+  it("logout passes a next the sign-in page accepts on to it, any other next goes to plain /login, and a token in the header still signs out", async () => {
+    for (const [next, location] of [["/play", "/login?next=%2Fplay"], ["/authorize?code=AB-CD", "/login?next=%2Fauthorize%3Fcode%3DAB-CD"],
+      ["//evil.example/play", "/login"], ["https://evil.example/play", "/login"], ["/\\evil.example", "/login"], ["play", "/login"], ["", "/login"]]) {
+      const c = new Client();
+      await c.login("admin", "test1234");
+      const r = await c.post("/logout", { csrf_token: await c.csrf("/dashboard"), next });
+      expect([r.status, r.headers.get("location")], next).toEqual([303, location]);
+      expect(c.cookie, next).toBeNull();
+    }
+    const c = new Client();
+    await c.login("admin", "test1234");
+    const id = sessionId(c);
+    const r = await c.postJson("/logout", {}, { "X-CSRF-Token": await c.csrf("/dashboard") });
+    expect([r.status, r.headers.get("location")]).toEqual([303, "/login"]);
+    expect(await query("SELECT id FROM sessions WHERE id = ?", id)).toEqual([]);
+  });
+
   it("a deleted user is no longer logged in", async () => {
     const hash = await auth.hashPassword("temp1234");
     await env.DB.prepare("INSERT INTO users (username, password_hash, role) VALUES ('temp', ?, 'viewer')").bind(hash).run();
