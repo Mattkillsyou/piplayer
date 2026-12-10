@@ -669,10 +669,11 @@ def analyse(caps, items, loops, cut=False):
     elif any(w["black"] for w in points):
         # No busy machine turns the screen black: that is the join, whatever the baseline.
         result.update(verdict="FAIL" + ", BASELINE DIRTY" * bool(dirty), reason=f"{sum(w['black'] for w in points)} BLACK captures at a join" + also)
-    elif baseline["out_of_order"]:
+    elif any(r["back"] for r in playing):
         # Nor does a busy machine bring an earlier frame back: a stretch played again, an item played
-        # twice or left out of a round is the player, however far from a join.
-        result.update(verdict="FAIL" + ", BASELINE DIRTY" * bool(dirty), reason=f"{baseline['out_of_order']} frames out of order away from the joins"
+        # twice or left out of a round is the player, at a join, far from one, or in the first half
+        # second of play, which neither a join's second nor the baseline's takes in.
+        result.update(verdict="FAIL" + ", BASELINE DIRTY" * bool(dirty), reason=f"{sum(r['back'] for r in playing)} frames out of order"
                       + f"; {here}" * bool(at_loop) + f"; {elsewhere}" * bool(dirty) + also)
     elif at_loop:
         if not dirty:
@@ -1410,9 +1411,12 @@ def selfcheck(clips_folder):
     # A frame number going backwards away from the joins is the player too: an old frame flashed up,
     # or the last 0.67 s played again before every loop point, just outside the join's own second.
     back = clip(play(30, 300, only({(1, 200)}, [(200, f), (197, f)])), 30, 300, 3)
-    assert back["verdict"] == "FAIL" and back["reason"] == "1 frames out of order away from the joins", back
+    assert back["verdict"] == "FAIL" and back["reason"] == "1 frames out of order", back
     replay = clip(play(30, 300, lambda loop, n: [(299, f)] + [(m, f) for m in range(280, 300)] if n == 299 and loop < 2 else None), 30, 300, 3)
     assert replay["verdict"] == "FAIL, BASELINE DIRTY" and replay["out_of_order_at_loop"] == 0 and replay["baseline"]["out_of_order"] == 2, replay
+    # And in the first half second of play, which is neither a join's second nor the baseline's.
+    first = clip(play(30, 300, only({(0, 8)}, [(8, 1 / 60), (5, 1 / 60), (8, f - 1 / 60)])), 30, 300, 3)
+    assert first["verdict"] == "FAIL" and first["reason"] == "1 frames out of order", first
 
     # The loop point as a whole. A player makes a late frame's time up by leaving frames out, so
     # the frame is HELD and nothing is lost; a swap that comes late or early loses or jumps
@@ -1580,6 +1584,8 @@ def selfcheck(clips_folder):
     assert verdict(30, 300, stalls(54), loops=12) == "BASELINE DIRTY"                                   # stalls land on loop points as on any second
     assert verdict(30, 300, stalls(54, lambda loop: 0.15), loops=12) == "FAIL, BASELINE DIRTY"          # a 150 ms hitch stands out all the same
     assert verdict(30, 300, stalls(54, lambda loop: 0.1), loops=3) == "BASELINE DIRTY"                  # two loop points no worse than the machine: no telling
+    # But a frame number going backwards at a join is the loop's doing, however busy the machine.
+    assert verdict(30, 300, lambda loop, n: [(299, f), (0, f), (299, f)] if (loop, n) == (6, 299) else stalls(54)(loop, n), loops=12) == "FAIL, BASELINE DIRTY"
     # One freak stall elsewhere does not hide a hitch, at every loop point or at 5 of 11.
     assert verdict(30, 300, stalls(1000, lambda loop: 0.15), loops=4) == "FAIL, BASELINE DIRTY"
     assert verdict(30, 300, stalls(3001, lambda loop: 0.15 * (loop % 2)), loops=12) == "FAIL, BASELINE DIRTY"
@@ -1638,7 +1644,7 @@ def selfcheck(clips_folder):
     assert gone["verdict"] == "FAIL" and gone["loop_points"] == 11 and gone["points"][1]["shift_ms"] == -10000 and gone["most_missing"] == 300, gone
     # The first item played twice in one round: its second start is ten seconds from any join.
     twice = analyse(show(four, lambda loop, n: [(299, f)] + [(m, f) for m in range(300)] if (loop, n) == (1, 299) else None), four, 3)
-    assert twice["verdict"] == "FAIL, BASELINE DIRTY" and twice["reason"].startswith("1 frames out of order away from the joins; elsewhere"), twice
+    assert twice["verdict"] == "FAIL, BASELINE DIRTY" and twice["reason"].startswith("1 frames out of order; elsewhere"), twice
 
     # The reference page's own figures: a floor and a schedule, never the screen's reading, and a
     # step that is too short shows as well as one that is too long.
