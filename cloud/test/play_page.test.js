@@ -174,11 +174,12 @@ describe("play.js: how an item is shown", () => {
   });
 });
 
-describe("play.js: a GIF or PNG over 32 MiB", () => {
-  // Chromium reads such a file again from the last frame it found for every part that comes in: a crafted PNG of 300 MB whose first
+describe("play.js: a GIF or PNG whose frames lie far apart", () => {
+  // Chromium parses such a file again from the last frame it found for every part that comes in: a crafted PNG of 300 MB whose first
   // IDAT came after one long chunk held the page's one thread 10 to 11.5 s at every cycle (Chrome 158, Electron 45), a GIF with
-  // 300 MB between two frames 3 to 6 s
-  const MiB = 1048576, M = 32 * MiB, N = M / 256;
+  // 300 MB between two frames 3 to 6 s, one with 32 MiB of 1-byte sub-blocks between two frames 17 to 19.5 s, a PNG of 32 MiB with
+  // 2.8 million empty chunks before its first IDAT 2.4 s; framed() counts the steps the decoder parses, S at most, at every size
+  const MiB = 1048576, M = 32 * MiB, S = 32768;
   const raw = (...parts) => bytes(...parts).slice(0, -16);
   // A file as framed() reads a Blob: `size` bytes of `fill`, `parts` ([offset, bytes]) laid over them; `read` counts the bytes read.
   const file = (size, parts, fill = 0) => {
@@ -202,21 +203,23 @@ describe("play.js: a GIF or PNG over 32 MiB", () => {
     parts.push([at, chunk(8192, "IDAT")]);
     return file(size, parts);
   };
-  // A GIF over a file of 0xFF bytes, which reads as one sub-block of 255 bytes after another: its screen with a colour table of 256
-  // entries, blocks (a frame with a colour table of 2 entries, 18 + 256n bytes, or a comment, 3 + 256n bytes, of n sub-blocks), its trailer.
+  // A GIF over a file of 0xFF bytes, which reads as one sub-block of 255 bytes after another (or of 0x01 bytes when the first
+  // argument is 1: sub-blocks of 1 byte): its screen with a colour table of 256 entries, blocks (a frame with a colour table of
+  // 2 entries, 18 + 256n bytes, or a comment, 3 + 256n bytes, of n sub-blocks), its trailer. From a frame start to the next one
+  // the walk takes n + 3 steps over a frame of n sub-blocks: the image, n sub-blocks, the 0 that ends them, the next block.
   const gif = (...blocks) => {
-    const parts = [[0, raw("GIF89a", 1, 0, 1, 0, 0xf7, 0, 0)]];
+    const fill = blocks[0] === 1 ? blocks.shift() : 0xff, parts = [[0, raw("GIF89a", 1, 0, 1, 0, 0xf7, 0, 0)]];
     let at = 13 + 768;
     for (const [kind, n] of blocks) {
       const head = kind === "frame" ? raw(0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0, 8) : raw(0x21, 0xfe);
-      parts.push([at, head], [at + head.length + 256 * n, raw(0)]);
-      at += head.length + 256 * n + 1;
+      parts.push([at, head], [at + head.length + (fill + 1) * n, raw(0)]);
+      at += head.length + (fill + 1) * n + 1;
     }
     parts.push([at, raw(0x3b)]);
-    return file(at + 1, parts, 0xff);
+    return file(at + 1, parts, fill);
   };
 
-  it("a PNG cannot play when its first IDAT starts more than 32 MiB in: the walk reads one chunk header after another", async () => {
+  it("a PNG cannot play when its first IDAT starts more than 32 MiB or S chunks in: the walk reads one chunk header after another", async () => {
     const real = png(600 * MiB), crafted = png(300 * MiB, 300 * MiB - 45 - 8204), small = png(M, M - 45 - 8204);
     expect(await play.framed(real)).toBe(true); // real ones start it within 10 kB
     expect(real.read).toBeLessThanOrEqual(MiB + 8);
@@ -226,30 +229,34 @@ describe("play.js: a GIF or PNG over 32 MiB", () => {
     expect(await play.framed(png(600 * MiB, 1000, 2000, M - 3068))).toBe(false);
     expect(await play.framed(crafted)).toBe(false);
     expect(crafted.read).toBeLessThanOrEqual(MiB + 8);
-    expect(await play.framed(small)).toBe(true); // 32 MiB in all: not read
-    expect(small.read).toBe(0);
+    expect(await play.framed(small)).toBe(true); // 32 MiB in all: read at every size
+    expect(small.read).toBeGreaterThan(0);
+    expect(await play.framed(png(MiB, ...Array(S - 2).fill(0)))).toBe(true); // IHDR, S - 2 empty chunks: IDAT the S-th, at 384 kB
+    expect(await play.framed(png(MiB, ...Array(S - 1).fill(0)))).toBe(false);
   });
 
-  it("a GIF cannot play when two frame starts, its start and its first frame or its last frame and its trailer lie more than 32 MiB apart", async () => {
-    expect(await play.framed(gif(["frame", N - 1], ["frame", 1]))).toBe(true); // frames 32 MiB - 238 bytes apart
-    expect(await play.framed(gif(["frame", N], ["frame", 1]))).toBe(false); // 32 MiB + 18: one huge frame
-    expect(await play.framed(gif(["frame", 1], ["frame", N - 1]))).toBe(true);
-    expect(await play.framed(gif(["frame", 1], ["frame", N]))).toBe(false); // the last one huge
-    expect(await play.framed(gif(["frame", 1], ["comment", N - 2], ["frame", 1]))).toBe(true); // 32 MiB - 235
-    expect(await play.framed(gif(["frame", 1], ["comment", N - 1], ["frame", 1]))).toBe(false); // 32 MiB + 21
-    expect(await play.framed(gif(["comment", N - 4], ["frame", 1]))).toBe(true); // the first frame at 32 MiB - 240
-    expect(await play.framed(gif(["comment", N - 3], ["frame", 1]))).toBe(false); // at 32 MiB + 16
-    const small = gif(["frame", N - 4]);
-    expect(await play.framed(small)).toBe(true); // 32 MiB in all: not read
-    expect(small.read).toBe(0);
+  it("a GIF cannot play when two frame starts, its start and its first frame or its last frame and its trailer lie more than S steps apart", async () => {
+    expect(await play.framed(gif(["frame", S - 3], ["frame", 1]))).toBe(true); // frames S steps (8 MiB) apart
+    expect(await play.framed(gif(["frame", S - 2], ["frame", 1]))).toBe(false); // one huge frame
+    expect(await play.framed(gif(["frame", 1], ["frame", S - 3]))).toBe(true);
+    expect(await play.framed(gif(["frame", 1], ["frame", S - 2]))).toBe(false); // the last one huge
+    expect(await play.framed(gif(["frame", 1], ["comment", S - 6], ["frame", 1]))).toBe(true); // the comment: 3 more steps
+    expect(await play.framed(gif(["frame", 1], ["comment", S - 5], ["frame", 1]))).toBe(false);
+    expect(await play.framed(gif(["comment", S - 4], ["frame", 1]))).toBe(true); // the screen, then the comment
+    expect(await play.framed(gif(["comment", S - 3], ["frame", 1]))).toBe(false);
+    expect(await play.framed(gif(1, ["frame", S - 3], ["frame", 1]))).toBe(true); // sub-blocks of 1 byte count as much: 64 kB
+    expect(await play.framed(gif(1, ["frame", S - 2], ["frame", 1]))).toBe(false);
   });
 
-  it("a GIF whose frames lie near each other plays, read to its trailer; a crafted one is read only 32 MiB past its last frame start", async () => {
+  it("a GIF whose frames lie near each other plays, read to its trailer; a crafted one is read only S steps past its last frame start", async () => {
     const real = gif(...Array(100).fill(["frame", 4096])), crafted = gif(["frame", 1], ["comment", 300 * 4096], ["frame", 1]);
+    const dense = gif(1, ["frame", 1], ["comment", 150 * MiB], ["frame", 1]);
     expect(await play.framed(real)).toBe(true); // 100 frames of 1 MiB
     expect(real.read).toBeGreaterThan(real.size - MiB);
     expect(await play.framed(crafted)).toBe(false); // 300 MiB between two frames
-    expect(crafted.read).toBeLessThanOrEqual(M + 2 * MiB);
+    expect(crafted.read).toBeLessThanOrEqual(10 * MiB);
+    expect(await play.framed(dense)).toBe(false); // 300 MiB of 1-byte sub-blocks
+    expect(dense.read).toBeLessThanOrEqual(MiB + 8);
     expect(await play.framed(file(600 * MiB, [[0, raw(0xff, 0xd8, 0xff, 0xe0)]]))).toBe(true); // a JPEG: not walked
   });
 
@@ -896,7 +903,7 @@ describe("the page's files as the server sends them", () => {
       // no stored file reaches a decoder unless its first bytes are of the class its name says: as many as FFmpeg's first probe reads
       "if (!looksLike(item.filename, head)) throw new Error('not the class its name says');",
       "const PROBE = 2048;",
-      // nor a GIF or PNG over 32 MiB whose frames lie more than 32 MiB apart: framed() walks its headers, once for a file it passes
+      // nor a GIF or PNG whose frames lie too far apart: framed() walks its headers, once for a file it passes
       "if (!near[item.sha256] && !(near[item.sha256] = await framed(file))) throw new Error('frames too far apart');",
     ]) expect(js).toContain(rule);
   });

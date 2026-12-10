@@ -78,22 +78,23 @@
   const WEBP_MAX = 33554432;
   const tooBig = (item, bytes) => item.size_bytes > WEBP_MAX && /^RIFF[\s\S]{4}WEBP/.test(String.fromCharCode.apply(null, bytes.slice(0, 12)));
 
-  // A GIF or PNG over 32 MiB holds that thread the same way when its frames lie far apart: Chromium
-  // reads again all it has since the last frame it found (Chrome 158 and Electron 45, not Electron 26).
-  // A crafted PNG of 300 MB with one long chunk before its first IDAT held it 10 to 11.5 s at every
-  // cycle, a GIF with 300 MB between two frames 3 to 6 s, either at 32 MiB under 100 ms. So a PNG's
-  // first IDAT starts at most 32 MiB in (real ones start it within 10 kB), and a GIF has a frame
-  // start in every 32 MiB up to its trailer. The walk reads 1 MiB at a time, with little work
-  // between two reads, and stops 32 MiB past the last frame start.
+  // A GIF or PNG holds that thread the same way when its frames lie far apart: Chromium parses again
+  // all it has since the last frame it found (Chrome 158 and Electron 45, not Electron 26). A crafted
+  // PNG of 300 MB with one long chunk before its first IDAT held it 10 to 11.5 s at every cycle, one
+  // of 32 MiB with 2.8 million empty chunks there 2.4 s, a GIF with 300 MB between two frames 3 to 6 s,
+  // one with 32 MiB of 1-byte sub-blocks between each two 17 to 19.5 s. What counts is what the decoder
+  // parses: a step is a chunk, or a GIF's block, image or sub-block. So a PNG's first IDAT starts at
+  // most 32 MiB and 32,768 steps in (real ones within 1 MB and 90), and a GIF has a frame start in every
+  // 32,768 steps up to its trailer (a 4K frame of noise takes 26,000): at that edge a file of 300 MB held
+  // the thread at most 0.41 s. The walk reads 1 MiB at a time, with little work between two reads.
   async function framed(blob) {
-    if (blob.size <= WEBP_MAX) return true;
     const head = String.fromCharCode.apply(null, new Uint8Array(await blob.slice(0, 8).arrayBuffer())), png = /^\x89PNG\r\n\x1A\n/.test(head);
     if (!png && !/^GIF8[79]a/.test(head)) return true;
-    let at = png ? 8 : 10, last = 0, mode = 'screen', base = 0, view = new DataView(new ArrayBuffer(0));
+    let at = png ? 8 : 10, steps = 0, mode = 'screen', base = 0, view = new DataView(new ArrayBuffer(0));
     for (;;) {
-      if (at - last > WEBP_MAX) return false;
+      if (++steps > 32768 || png && at > WEBP_MAX) return false;
       if (at + (png ? 8 : 1) > base + view.byteLength) {
-        if (at + (png ? 8 : 1) > blob.size) return true; // the end of the file, at most 32 MiB past the last frame start
+        if (at + (png ? 8 : 1) > blob.size) return true; // the end of the file, at most 32,768 steps past the last frame start
         base = at;
         view = new DataView(await blob.slice(at, at + 1048576).arrayBuffer());
       }
@@ -108,7 +109,7 @@
         at += (b & 0x80 ? 3 << ((b & 7) + 1) : 0) + (mode === 'screen' ? 3 : 2);
         mode = mode === 'screen' ? 'block' : 'data';
       } else if (b === 0x2C) { // an image: a frame starts
-        last = at;
+        steps = 0;
         at += 9;
         mode = 'image';
       } else if (b === 0x21) { // an extension: its label, then sub-blocks
