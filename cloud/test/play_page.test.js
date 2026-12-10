@@ -232,6 +232,16 @@ describe("play.js: a stored file's first bytes", () => {
     expect(play.looksLike("a.webp", new Uint8Array([..."RIFF\x01\x02\x03\x04WEBPV"].map((c) => c.charCodeAt(0))))).toBe(false);
   });
 
+  it("a RIFF file is no video, whatever box type its size bytes spell, nor an ISO file of a picture's brand", () => {
+    // 'RIFF', a size whose bytes read free, wide or skip, 'WAVE': Chrome opens it with its WAV demuxer and plays the sound
+    for (const name of VIDEOS) for (const riff of ["RIFF", "RIFX", "RF64"]) for (const atom of ["free", "wide", "skip", "moov", "mdat", "ftyp"]) {
+      expect(play.looksLike(name, bytes(riff, atom, "WAVE")), `${name} ${riff} ${atom}`).toBe(false);
+    }
+    // an MP3 behind an ftyp box of brand 'jp2 ': the MP3 demuxer outscores mov's
+    for (const brand of ["jp2 ", "jpx ", "jxl "]) expect(play.looksLike("a.mp4", bytes(0, 0, 0, 0x14, "ftyp", brand)), brand).toBe(false);
+    expect(play.looksLike("a.mp4", bytes(0, 0, 0, 0x14, "ftypmjp2"))).toBe(true); // a brand is refused only whole
+  });
+
   it("is a check of the class, not of what is inside: AV1 in an MP4 box passes", () => {
     expect(play.looksLike("clip.mp4", bytes(0, 0, 0, 0x20, "ftypav01"))).toBe(true);
     expect(play.looksLike("clip.mp4", AVIF)).toBe(true);

@@ -100,8 +100,10 @@
   // says (an AV1 track in an MP4 passes).
   const PICTURE = /^(\xFF\xD8\xFF|\x89PNG\r\n\x1A\n|GIF8[79]a|RIFF[\s\S]{4}WEBPVP|BM)/;
   // ISO BMFF or QuickTime (a box type at byte 4: ftyp, or an atom an old QuickTime file starts with),
-  // or Matroska and WebM.
-  const VIDEO = /^([\s\S]{4}(ftyp|moov|mdat|free|skip|wide)|\x1A\x45\xDF\xA3)/;
+  // or Matroska and WebM. Not a RIFF file whose size bytes spell a box type, a WAV to the browser,
+  // nor an ftyp box of a picture's brand, behind which an MP3 is an MP3 to the browser: a video's
+  // name would reach a sound demuxer no upload's name can.
+  const VIDEO = /^(?!RIFF|RIFX|RF64|[\s\S]{4}ftyp(?:jp2 |jpx |jxl ))([\s\S]{4}(ftyp|moov|mdat|free|skip|wide)|\x1A\x45\xDF\xA3)/;
   function looksLike(filename, bytes) {
     const name = String(filename).toLowerCase(), head = String.fromCharCode.apply(null, bytes.slice(0, 14));
     return /\.(jpe?g|png|gif|webp|bmp)$/.test(name) ? PICTURE.test(head) : /\.(mp4|mov|m4v|mkv|webm)$/.test(name) && VIDEO.test(head);
