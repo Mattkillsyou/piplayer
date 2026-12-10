@@ -39,11 +39,11 @@ other second of the run (the baseline). A second is out of step when
     jumped, frames left out) than the frame numbers say it should after the half second before,
     and 34 ms or more of that is proven: the earliest either half can have come up against the
     latest the other can;
-  - or two frames in a row both come up 50 ms or more off the timeline of the half second before
-    (a stutter the player makes up again inside the half second), each proven 34 ms or more off
-    it: the nearest moment the frame's captures allow against that half second's best estimate,
-    where that is many clip frames each grabbed as it came up, else against the nearest moment
-    that half allows;
+  - or, where one frame gives way to the next, the picture is 50 ms or more off the timeline of
+    the half second before (a stutter the player makes up again inside the half second): behind
+    by as long as the frame going stayed up past its time, ahead by as long as the frame coming
+    came up early. 34 ms or more of it must be proven: the moment of the change nearest the
+    timeline that the captures allow, against the latest (or earliest) that half second allows;
   - or, at a join, a frame number goes backwards.
 
 A frame that is HELD belongs to every second it was on screen in, however long before it came up
@@ -136,7 +136,7 @@ QUIET = 20                   # percent of the CPUs busy above which a run waits 
 STEP = 1000 / 60
 PROVEN = 2 * STEP + 1        # HELD: the frame's own captures span this much more than its time (the 33 ms allowed, and 1 to spare),
 LIKELY = 2.5 * STEP          # and the best estimate of its time on screen is this much over. Also how far a second may be out of step.
-BEHIND = 3 * STEP            # two frames in a row this far off the timeline of the half second before are out of step too (50 ms)
+BEHIND = 3 * STEP            # a change of frame this far off the timeline of the half second before is out of step too (50 ms)
 SURE = 100                   # PASS: at every join the grab must be sure of seeing a frame up this much too long
 NEAR = 0.5                   # seconds either side of a join that are the join
 ODDS = 100                   # how far the joins must stand out from a dirty baseline to be blamed: 1 chance in 100, worked out exactly
@@ -460,7 +460,7 @@ def analyse(caps, items, loops, cut=False):
     still = NEAR * 1000   # a frame due this long or longer is a picture: it fills half a join's second by itself
     blind = {due: unseen(at, wide, due) for due in set(order.due)}
 
-    runs, pos = [], None
+    runs, pos, most = [], None, None
     for i, v in enumerate(values):
         if runs and runs[-1]["v"] == v:
             runs[-1]["b"] = i
@@ -478,9 +478,12 @@ def analyse(caps, items, loops, cut=False):
             pos = order.place(r["v"], pos)
             due_at = order.time(pos)
             # off: how far from its time the frame came up, by the best estimate; early and late:
-            # the same by the earliest and the latest moment its captures allow.
+            # the same by the earliest and the latest moment its captures allow. skip: the time of
+            # the frames left out between the furthest frame yet and this one.
             r.update(pos=pos, due=order.due[pos % order.frames], off=r["start"] * 1000 - due_at, back=was is not None and pos < was,
-                     early=(at[a - 1] - wide[a - 1] if a else at[a]) * 1000 - due_at, late=at[a] * 1000 - due_at)
+                     early=(at[a - 1] - wide[a - 1] if a else at[a]) * 1000 - due_at, late=at[a] * 1000 - due_at,
+                     skip=max(0, due_at - order.time(most) - order.due[most % order.frames]) if most is not None else 0)
+            most = pos if most is None else max(most, pos)
     valid = [r for r in runs if r["v"] >= 0]
     if len(valid) < 3:
         return {"verdict": "INVALID", "reason": "no playback was seen: the frame number never changed", "captures": len(caps)}
@@ -546,17 +549,25 @@ def analyse(caps, items, loops, cut=False):
         # a whole grab gap out, and the 33 ms allowed must never fail for that.
         bounds = [[statistics.median(r[k] for r in side) for k in ("early", "late")] if ok else None for side, ok in zip(sides, told)]
         w["shift_proven_ms"] = round(max(bounds[1][0] - bounds[0][1], bounds[0][0] - bounds[1][1]), 1) if all(told) else None
-        # A stutter that is made up again inside the half second never moves the middle one: so
-        # also two frames in a row both off the timeline of the half second before, each by 50 ms
-        # at the best estimate and by 34 or more at the nearest its captures allow. Proven against
-        # that half's best estimate where it is clip frames each grabbed as it came up: so many pin
-        # it down. Against its latest (or earliest) moment where it rests on a picture's one
-        # estimate or on gdigrab's, either a whole grab gap out at worst: proven that way for every
-        # grab, stutters that a steady 60 a second shows plainly would pass.
-        edge = bounds[0] if any(wide) or any(r["due"] >= still for r in sides[0]) else (ref, ref)
-        far = [0 if ref is None or abs(r["off"] - ref) < BEHIND or (r["early"] - edge[1] if r["off"] > ref else edge[0] - r["late"]) < PROVEN
-               else r["off"] - ref for r in playing[lo:hi]]
-        w["lag_ms"] = round(max((min(abs(x), abs(y)) for x, y in zip(far, far[1:]) if x * y > 0), default=0), 1)
+        # A stutter that is made up again inside the half second never moves the middle one: so also
+        # every change from one frame to the next, against the timeline of the half second before.
+        # As a frame gives way the picture is as far behind as that frame stayed past its time, and
+        # as the next comes up as far ahead as it came early: 50 ms or more of either by the best
+        # estimate is out of step when 34 or more of it is proven, the change's earliest moment
+        # against that half's latest, or its latest against that half's earliest. So the frames of
+        # a stutter need not be judged one by one: the one that stays up longest past its time does.
+        # Proven from the times of the captures alone. A grab that follows the screen's changes takes
+        # a new frame a moment after it came up, but taking its first capture as that moment would
+        # trust the grab's habit: a grab that follows some other screen looks the same, and there a
+        # frame can show a whole grab gap after it came up.
+        def off_by(r):   # a frame number going back is told as that
+            if r["back"]:
+                return 0
+            behind = r["off"] + r["skip"] - ref
+            if behind >= BEHIND and r["early"] + r["skip"] - bounds[0][1] >= PROVEN:
+                return behind
+            return ref - r["off"] if ref - r["off"] >= BEHIND and bounds[0][0] - r["late"] >= PROVEN else 0
+        w["lag_ms"] = round(max(map(off_by, playing[lo:hi]), default=0), 1) if told[0] else 0
         w["out_ms"] = max([h[2] for h in w["held"]] + [abs(w["shift_ms"]) if moved(w) else 0, w["lag_ms"]])
         return w
 
@@ -570,10 +581,10 @@ def analyse(caps, items, loops, cut=False):
     def tell(ws):
         over = {k: h[2] for w in ws for k, h in zip(w["ks"], w["held"])}   # a frame two joins both saw counts once
         shifts = [w["shift_ms"] for w in ws if moved(w)]
-        lags = [w["lag_ms"] for w in ws if w["lag_ms"] and not moved(w)]   # a stutter that the time lost does not already tell
+        lags = [w["lag_ms"] for w in ws if w["lag_ms"] and not moved(w) and not w["held"]]   # a stutter that nothing above already tells
         parts = [f"{len(over)} frames HELD (worst {max(over.values()):+.0f} ms)"] if over else []
         parts += [f"time lost (+) or jumped (-) at {len(shifts)} (worst {max(shifts, key=abs):+.0f} ms)"] if shifts else []
-        parts += [f"two frames in a row {BEHIND:.0f} ms or more off the timeline at {len(lags)} (worst {max(lags):.0f} ms)"] if lags else []
+        parts += [f"a change of frame {BEHIND:.0f} ms or more off the timeline at {len(lags)} (worst {max(lags):.0f} ms)"] if lags else []
         return ", ".join(parts + [f"{n} {what}" for what, n in (("frames out of order", sum(w["back"] for w in ws)),
                                                                ("BLACK captures", sum(w["black"] for w in ws)),
                                                                ("UNREADABLE captures", sum(w["unreadable"] for w in ws)),
@@ -1345,6 +1356,8 @@ def selfcheck(clips_folder):
                 c = change(loop, n)
                 shows += [(n, seconds)] if c is None else c if isinstance(c, list) else [(n, c)]
         shows += [(frames[-1][0], 12 / 60), (UNREADABLE, 0.5)]     # the last frame stays up, then the desktop shows
+        if callable(at):   # a grab that follows the screen: given when it changes
+            at = at(list(itertools.accumulate(seconds for _, seconds in shows)))
         caps, k, end = [], 0, shows[0][1]
         for t in at or steady():
             while end <= t and k + 1 < len(shows):
@@ -1448,22 +1461,48 @@ def selfcheck(clips_folder):
                 assert frozen["verdict"] == "FAIL" and frozen["held_at_loop"] == 2 and frozen["baseline"]["held"] == 0, (freeze, stuck, skip, frozen)
                 assert frozen["baseline"]["out_of_step"] == 0 and "2 frames HELD" in frozen["reason"], (freeze, stuck, skip, frozen)
 
-    # A stutter the player makes up again inside the half second: frames each 33 ms too long, then
-    # as much time of frames left out. Four in a row are 50 ms behind twice running and fail, after
-    # the join or before it, at 30 and 60 fps; two are never more than the allowed 33 behind.
+    # A stutter the player makes up again inside the half second: k frames each 33 ms too long, then
+    # as much time of frames left out. The last of them gives way k x 33 ms past its time: two or
+    # more fail, after the join or before it, at 30 and 60 fps. One is the 33 ms allowed.
     def stutter(k, fps=30, frames=300, lead=0, over=f):
         gone = round(k * over * fps)
         long, left = (range(frames - k, frames), range(gone)) if lead else (range(k), range(k, k + gone))
         return lambda loop, n: 1 / fps + over if n in long and (loop < 2 if lead else loop) else 0 if n in left and loop else None
-    for k, want in ((2, "PASS"), (4, "FAIL"), (6, "FAIL")):
+    for k, want in ((1, "PASS"), (2, "FAIL"), (3, "FAIL"), (6, "FAIL")):
         assert verdict(30, 300, stutter(k)) == want and verdict(60, 600, stutter(k, 60, 600)) == want, (k, want)
-    assert verdict(30, 300, stutter(4, lead=1)) == "FAIL" and verdict(30, 300, stutter(2, lead=1)) == "PASS"
-    # Five 60 fps frames each a refresh too long: the last two come up 50 and 67 ms behind, and a
-    # steady 60 a second, as ddagrab gives, proves both against the many frames of the half before.
+        assert verdict(30, 300, stutter(k, lead=1)) == want, (k, want)
+    # Four or five 60 fps frames each a refresh too long: the last gives way 67 or 83 ms past its time.
     for lead in (0, 1):
         for phase in (0.03, 0.52, 0.97):
-            got = clip(play(60, 600, stutter(5, 60, 600, lead, 1 / 60), at=steady(60, phase)), 60, 600, 3)
-            assert got["verdict"] == "FAIL" and got["points"][0]["lag_ms"] == 50, (lead, phase, got)
+            for k in (4, 5):
+                got = clip(play(60, 600, stutter(k, 60, 600, lead, 1 / 60), at=steady(60, phase)), 60, 600, 3)
+                assert got["verdict"] == "FAIL" and got["points"][0]["lag_ms"] == round(k * 1000 / 60, 1), (k, lead, phase, got)
+    # ddagrab here waits for the desktop to change and grabs it at once: two captures a moment after
+    # each change, and one more a refresh or two later while nothing changes, as the trial's stamps
+    # show. A frame came up just before its first capture, not half way from the capture before, so
+    # a frame that follows a long one looks up to half a gap early. The stutters fail all the same,
+    # wherever the long frame's last capture is close enough to the change to prove them.
+    def locked(dup):
+        def times(ends):
+            out = []
+            for a, b in zip(ends, ends[1:]):
+                if b > a:
+                    out += [a + 0.0005, a + 0.0015] + list(itertools.takewhile(lambda t: t < b - 0.002, (a + i * dup for i in itertools.count(1))))
+            return out
+        return times
+    for dup in (1 / 60, 1 / 30):
+        for lead in (0, 1):
+            got = clip(play(60, 600, stutter(5, 60, 600, lead, 1 / 60), at=locked(dup)), 60, 600, 3)
+            assert got["verdict"] == "FAIL" and got["points"][0]["lag_ms"] >= BEHIND, (dup, lead, got)
+            assert verdict(30, 300, stutter(3, lead=lead), at=locked(dup)) == "FAIL", (dup, lead)
+        assert verdict(60, 600, at=locked(dup)) == "PASS" and "FAIL" not in verdict(30, 300, only({(0, 299), (1, 299)}, 2 * f), at=locked(dup)), dup
+    for lead in (0, 1):
+        assert verdict(30, 300, stutter(2, lead=lead), at=locked(1 / 60)) == "FAIL" == verdict(60, 600, stutter(4, 60, 600, lead, 1 / 60), at=locked(1 / 60)), lead
+    # A grab in pairs that fall anywhere is not locked to the screen: a new frame shows up to a whole
+    # gap after it came up, and the 33 ms allowed must not fail for that.
+    for phase in range(7):
+        pairs = itertools.chain.from_iterable((t, t + 0.001) for t in (phase / 300 + i * 0.0323 for i in itertools.count()))
+        assert verdict(30, 300, only({(0, 299), (1, 299)}, 2 * f), at=pairs) == "PASS", phase
 
     # The grab's pacing. One frame's time too long (33 ms) at every loop point must never fail and
     # two (67 ms) always must, at 30 and 60 fps, however the captures fall: steady at 60, 90, 144
