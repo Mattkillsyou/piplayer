@@ -9,7 +9,7 @@
 @font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 300 700; font-display: swap;
   src: url("/static/fonts/SpaceGrotesk-Variable.woff2") format("woff2"); }
 :root {
-  --ground: #000000; --field: #0A0A0A; --phosphor: #FFFFFF; --ink: #E6E6E6; --body: #C9C9C9; --rule-strong: #727272;
+  --ground: #000000; --raised: #0D0D0D; --field: #0A0A0A; --phosphor: #FFFFFF; --ink: #E6E6E6; --body: #C9C9C9; --rule-strong: #727272;
   --display: "Silkscreen", "Press Start 2P", monospace;
   --sans: "Space Grotesk", "Helvetica Neue", Arial, sans-serif;
   color-scheme: dark;
@@ -35,10 +35,14 @@ body { background: var(--ground); color: var(--body); font-family: var(--sans); 
        border: 1px solid var(--phosphor); border-radius: 0; white-space: nowrap; cursor: pointer; }
 @media (max-width: 480px) { .btn { font-size: 16px; } }
 .btn:hover { background: var(--ink); border-color: var(--ink); }
+.btn.secondary { color: var(--phosphor); background: transparent; }
+.btn.secondary:hover { background: var(--raised); border-color: var(--phosphor); }
 
-/* The setup screen: Sign in, or the name of this computer. One column of the home page's two. */
-#play-signin, #play-form { max-width: 434px; }
-#play-form { display: flex; flex-direction: column; }
+/* The setup screen: Sign in, or the name of this computer, and Sign out for anyone signed in. One column of the
+   home page's two. */
+#play-signin, #play-form, #play-signout { max-width: 434px; }
+#play-form, #play-signout { display: flex; flex-direction: column; }
+#play-signout { margin: 32px 0 0; }
 #play-form label { font-family: var(--display); font-size: 15px; color: var(--ink); letter-spacing: 0.02em; }
 #play-name { box-sizing: border-box; height: 56px; margin: 6px 0 12px; padding: 0 14px; font: inherit; color: var(--phosphor);
              background: var(--field); border: 1px solid var(--rule-strong); border-radius: 0; }

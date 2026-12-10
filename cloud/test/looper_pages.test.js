@@ -12,8 +12,9 @@ let masthead;
 const assets = env.ASSETS;
 
 // The page line for line: the csrf line and the form for an editor or admin, the Sign in button
-// for anyone else, and for a viewer the reason shown. `masthead` is public/download.html's own.
-const playPage = ({ csrf = null, viewer = false } = {}) => `<!doctype html>
+// for anyone else, for a viewer the reason shown, and for anyone signed in the Sign out form with
+// the session's token (`session`). `masthead` is public/download.html's own.
+const playPage = ({ csrf = null, viewer = false, session = csrf } = {}) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -31,6 +32,10 @@ ${csrf ? `<form id="play-form">
 <button class="btn" type="submit">Add this computer</button>
 </form>` : '<a id="play-signin" class="btn" href="/login?next=/play">Sign in</a>'}
 <p id="play-error" role="alert"${viewer ? ">This account can only view; ask an admin to make it an editor" : " hidden>"}</p>
+${session ? `<form id="play-signout" method="post" action="/logout">
+<input type="hidden" name="csrf_token" value="${session}">
+<button class="btn secondary" type="submit">Sign out</button>
+</form>` : ""}
 </main>
 <div id="play-stage" hidden></div>
 <script src="/static/sha256.js"></script>
@@ -65,13 +70,13 @@ describe("GET /play", () => {
     expect(lines(await res.text())).toBe(lines(playPage()));
   });
 
-  it("a viewer: the Sign in button and the reason, shown", async () => {
+  it("a viewer: the Sign in button and the reason, shown, and Sign out", async () => {
     const res = await r.viewer.get("/play");
     expect(res.status).toBe(200);
-    expect(lines(await res.text())).toBe(lines(playPage({ viewer: true })));
+    expect(lines(await res.text())).toBe(lines(playPage({ viewer: true, session: r.viewer.token })));
   });
 
-  it("an editor or an admin: the name form and the session's CSRF token", async () => {
+  it("an editor or an admin: the name form and the session's CSRF token, and Sign out", async () => {
     for (const role of ["editor", "admin"]) {
       const res = await r[role].get("/play");
       expect(res.status, role).toBe(200);
@@ -91,6 +96,21 @@ describe("GET /play", () => {
     const res = await c.post("/login", { username: "ed", password: "editor-pass", csrf_token, next: "/play" });
     expect([res.status, res.headers.get("location")]).toEqual([303, "/play"]);
     expect(await (await c.get("/play")).text()).toContain('<form id="play-form">');
+  });
+
+  it("Sign out ends the session with the page's own form, no script needed; a viewer's too", async () => {
+    for (const [username, password] of [["ed", "editor-pass"], ["vw", "viewer-pass"]]) {
+      const c = new Client();
+      expect((await c.login(username, password)).status, username).toBe(303);
+      const form = /<form id="play-signout" method="post" action="\/logout">\s*<input type="hidden" name="csrf_token" value="([^"]+)">/.exec(await (await c.get("/play")).text());
+      expect(form, username).not.toBeNull();
+      const session = c.cookie;
+      const res = await c.post("/logout", { csrf_token: form[1] });
+      expect([res.status, res.headers.get("location")], username).toEqual([303, "/login"]);
+      c.cookie = session; // the old cookie, sent again: the session is gone on the server
+      expect((await c.get("/devices")).headers.get("location"), username).toMatch(/^\/login/);
+      expect(lines(await (await c.get("/play")).text()), username).toBe(lines(playPage()));
+    }
   });
 });
 

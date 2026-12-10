@@ -7,6 +7,7 @@ import { registerDevice, VIEW_ONLY } from "../api.js";
 import * as auth from "../auth.js";
 import { esc, fail, html, json, jsonObject } from "../util.js";
 import { MAX_DEVICE_NAME } from "./devices.js";
+import { csrfInput } from "./layout.js";
 
 // The <header class="masthead"> of public/download.html, whole.
 const MASTHEAD = `<header class="masthead">
@@ -31,7 +32,9 @@ const MASTHEAD = `<header class="masthead">
 // name form and the session's CSRF token, anyone else the Sign in button (a viewer with the
 // reason shown). play.js tells them apart by which element exists; the page carries no inline
 // script, style or data attribute, which the site's CSP would block anyway. #play-setup starts
-// hidden so that a computer that is already a looper never flashes this screen.
+// hidden so that a computer that is already a looper never flashes this screen. Anyone signed in
+// also gets a plain Sign out form: on a public computer the session would otherwise outlive a
+// viewer, a failed Add or someone who walks away before naming (only Add ends it).
 function playPage(ctx) {
   const viewer = ctx.user && ctx.user.role === "viewer";
   const canAdd = ctx.user && !viewer;
@@ -52,7 +55,11 @@ ${canAdd ? `<form id="play-form">
 <button class="btn" type="submit">Add this computer</button>
 </form>` : '<a id="play-signin" class="btn" href="/login?next=/play">Sign in</a>'}
 <p id="play-error" role="alert"${viewer ? `>${esc(VIEW_ONLY)}` : " hidden>"}</p>
-</main>
+${ctx.user ? `<form id="play-signout" method="post" action="/logout">
+${csrfInput(ctx)}
+<button class="btn secondary" type="submit">Sign out</button>
+</form>
+` : ""}</main>
 <div id="play-stage" hidden></div>
 <script src="/static/sha256.js"></script>
 <script src="/static/play.js"></script>
