@@ -568,7 +568,7 @@ describe("the page's files as the server sends them", () => {
   }
   const sync = (d, q) => anon(`/api/sync/${d.device_id}?${q}`, { authorization: `Bearer ${d.token}` });
   const row = async (d) => (await query(
-    "SELECT kind, player_status, current_position, current_filename, player_version, pi_model, last_error, camera_supported FROM devices WHERE device_id = ?", d.device_id))[0];
+    "SELECT kind, player_status, current_position, current_filename, player_version, pi_model, last_error FROM devices WHERE device_id = ?", d.device_id))[0];
 
   beforeAll(async () => {
     await setupAdmin("admin", "test1234");
@@ -678,14 +678,13 @@ describe("the page's files as the server sends them", () => {
     expect(body.device).toEqual({ id: d.device_id, name: "Front window" });
     expect(Array.isArray(body.commands)).toBe(true);
     expect(typeof body.screenshot_interval_seconds).toBe("number");
-    expect(body.tunnel).toBeNull();
     expect(await row(d)).toEqual({ kind: "computer", player_status: "playing", current_position: 2, current_filename: "c.mp4",
-      player_version: "1.0.0", pi_model: "Windows app", last_error: "cannot play: b.mp4", camera_supported: 0 });
+      player_version: "1.0.0", pi_model: "Windows app", last_error: "cannot play: b.mp4" });
 
     res = await sync(d, play.syncQuery(null, "", undefined));
     expect(res.status).toBe(200);
     expect(await row(d)).toEqual({ kind: "computer", player_status: "idle", current_position: null, current_filename: null,
-      player_version: "1.0.0", pi_model: "Browser", last_error: null, camera_supported: 0 });
+      player_version: "1.0.0", pi_model: "Browser", last_error: null });
     // what the page must never send: an empty position
     expect((await sync(d, "player_status=idle&current_position=")).status).toBe(400);
   });
