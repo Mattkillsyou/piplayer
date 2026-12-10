@@ -49,11 +49,18 @@ body { background: var(--ground); color: var(--body); font-family: var(--sans); 
 #play-error { margin: 20px 0 0; color: var(--phosphor); }
 
 /* The stage: the whole window, black, no pointer. Two videos and a picture lie on top of each
-   other, each filling it with black around its own shape; they are always laid out, and the one
-   on screen is on top (play.js, the loop point). A video is never hidden: one that is has to be
-   laid out and painted again when its moment comes. */
+   other, filling it; they are always laid out, and the one on screen is on top (play.js, the loop
+   point). A video is never hidden: one that is has to be laid out and painted again when its
+   moment comes. Nor is it ever under anything opaque: Chromium stops sending the frames of a
+   video that something opaque covers, and empties its layer, so one that came to the top showed
+   black for a refresh or two before its frames came back (some loop points, Electron 26 and 45).
+   So the videos and the picture are not quite opaque (0.999 looks the same), and the picture,
+   which lies between the video on screen and the one underneath, is the black around a video's
+   shape. */
 #play-stage { position: fixed; top: 0; left: 0; width: 100%; height: 100%; overflow: hidden; background: #000; cursor: none; }
-#play-stage video, #play-stage img, #play-idle { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #000; }
+#play-stage video, #play-stage img, #play-idle { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+#play-stage img, #play-idle { background: #000; }
+#play-stage video, #play-stage img { opacity: 0.999; }
 #play-stage img { object-fit: contain; }
 #play-stage .on { z-index: 1; }
 

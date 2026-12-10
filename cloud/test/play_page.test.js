@@ -918,6 +918,14 @@ describe("the page's files as the server sends them", () => {
     expect(css).toMatch(/#play-stage \{[^}]*cursor: none;/);
   });
 
+  it("nothing on the stage is quite opaque, so the video underneath keeps its frames for the loop point (F1)", async () => {
+    const css = await text("/static/play.css");
+    expect(css).toContain("#play-stage video, #play-stage img { opacity: 0.999; }");
+    // a video's black is the picture's: one of its own, under the opacity, costs the video a pass of its own
+    expect(css).not.toMatch(/#play-stage video[^{]*\{[^}]*background/);
+    expect(css).toMatch(/#play-stage img, #play-idle \{ background: #000; \}/);
+  });
+
   it("the sync query is one the device API takes, and the devices row gets its status, file, version and model from it", async () => {
     const d = await computer("Front window");
     expect(d.device_id).toMatch(/^front-window-[a-z0-9]{4}$/);
