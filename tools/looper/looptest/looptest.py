@@ -1274,7 +1274,9 @@ def judge(path, restamp):
         grabs = {i: k for i, k in grabs.items() if i < len(times) and abs(times[i] - caps[k][0] + caps[k][2]) < 0.001}
         if grabs:
             numbers = Order(items).index
-            with subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(kept), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+            # fatal: grabs a moment apart share a millisecond in a ddagrab recording, and ffmpeg
+            # complains of each such pair while it still passes every frame on.
+            with subprocess.Popen(["ffmpeg", "-v", "fatal", "-i", str(kept), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
                                   stdout=subprocess.PIPE) as raw:
                 for i in range(max(grabs) + 1):
                     buf = raw.stdout.read(SW * STRIP_H)
@@ -1560,16 +1562,24 @@ def selfcheck(clips_folder):
     # their times are when each reached the script. A read held up at a join makes the last frame
     # before it look HELD, and the stamp check can not tell. judge takes the times from the run's
     # recording then, asked or not (gdigrab's: each grab's picture from between two of its times).
-    def kept_run(told, caps, grabs=None):
+    def kept_run(told, caps, grabs=None, pairs=False):
         """judge on a run as run --keep leaves it: what it was told, its captures and, given what
-        each grab saw, its recording (a grab every 1/60 s), in a folder of its own."""
+        each grab saw, its recording (a grab every 1/60 s), in a folder of its own. With `pairs`
+        every fourth grab of the recording has the time of the one before, as two of ddagrab's a
+        moment apart share a millisecond, and judge runs as the command does: its line, and
+        anything else it printed."""
         with tempfile.TemporaryDirectory() as folder:
             stem = os.path.join(folder, "kept")
             Path(stem + ".json").write_text(json.dumps(told))
             Path(stem + ".caps.json").write_text(json.dumps(caps))
             if grabs:
                 subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{SW}x{STRIP_H}", "-framerate", "60", "-i", "-",
+                                *["-vf", r"setpts=N-eq(mod(N\,4)\,1)", "-fps_mode", "passthrough"] * pairs,
                                 "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-y", stem + ".strip.mkv"], input=b"".join(grabs), check=True)
+            if pairs:
+                done = subprocess.run([sys.executable, __file__, "judge", stem + ".caps.json"], capture_output=True, text=True,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                return done.stdout, done.stderr
             out, sys.stdout = sys.stdout, io.StringIO()   # judge prints its summary line
             try:
                 return judge(stem + ".caps.json", False)
@@ -1596,6 +1606,10 @@ def selfcheck(clips_folder):
         caps[480] = (*caps[480][:1], UNREADABLE, *caps[480][2:])
         mended = kept_run(looped, caps, pictures)
         assert clip(caps, 30, 300, 3)["verdict"] == "FAIL" and "FAIL" not in mended["verdict"] and mended["torn"] == 1, mended
+    # And off a recording in which grabs share a millisecond, as ddagrab's do: judge prints its line
+    # and nothing else, where ffmpeg used to complain of every such pair it read.
+    line, said = kept_run(looped, caps, pictures, pairs=True)
+    assert not line.startswith("FAIL") and "torn 1 (left out)" in line and not said, (line, said[:300])
     # A kept app run is judged as the run judged it: to where the grab stopped, black from a second
     # after its last join to the end included.
     dark_end = [(t, v, 0.0) for t, v in play(30, 300, lambda loop, n: [(BLACK, f)] if loop == 2 and n >= 30 else None) if 3 < t < 21.98]
