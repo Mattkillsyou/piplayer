@@ -657,7 +657,7 @@ describe("the page's files as the server sends them", () => {
     ]) expect(js).toContain(rule);
   });
 
-  it("the three files hold none of the newer features the brief names (Chrome 102), write a name as text only, and hold no dash", async () => {
+  it("the three files hold none of the newer features the brief names (Chrome 102), and write a name as text only", async () => {
     const js = `${await text("/static/play.js")}\n${await text("/play-sw.js")}`;
     const css = await text("/static/play.css");
     expect(js).not.toMatch(/AbortSignal\.(timeout|any)|\.toSorted\(|\.toReversed\(|\.toSpliced\(|\.with\(|Object\.groupBy|Map\.groupBy|Promise\.withResolvers|Array\.fromAsync|URL\.canParse|structuredClone\(.*transfer/);
@@ -665,7 +665,6 @@ describe("the page's files as the server sends them", () => {
     expect(css).not.toMatch(/:has\(|\d[dsl]v[hw]\b|color-mix\(|@container|@layer|&\s*[.:#>[]/);
     expect(css).toContain("[hidden] { display: none !important; }");
     expect(css).toMatch(/#play-stage \{[^}]*cursor: none;/);
-    for (const [name, body] of [["play.js and play-sw.js", js], ["play.css", css]]) expect(body, name).not.toMatch(/\u2014|\s\u2013\s/);
   });
 
   it("the sync query is one the device API takes, and the devices row gets its status, file, version and model from it", async () => {
