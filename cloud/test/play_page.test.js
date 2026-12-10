@@ -252,6 +252,12 @@ describe("play.js: a GIF or PNG over 32 MiB", () => {
     expect(crafted.read).toBeLessThanOrEqual(M + 2 * MiB);
     expect(await play.framed(file(600 * MiB, [[0, raw(0xff, 0xd8, 0xff, 0xe0)]]))).toBe(true); // a JPEG: not walked
   });
+
+  it("a GIF cut short before its trailer plays, as Chromium shows it: the walk ends at the end of the file", async () => {
+    const whole = gif(...Array(40).fill(["frame", 4096])), cut = (size) => ({ size, slice: (from, to) => whole.slice(from, Math.min(to, size)) });
+    expect(await play.framed(cut(whole.size - 1))).toBe(true); // all but its trailer
+    expect(await play.framed(cut(whole.size - 500000))).toBe(true); // cut inside its last frame
+  });
 });
 
 describe("play.js: where a video's picture ends", () => {
