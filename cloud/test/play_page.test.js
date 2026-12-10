@@ -653,8 +653,11 @@ describe("the page's files as the server sends them", () => {
       "if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);",
       "v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });",
       "document.addEventListener('visibilitychange', goOn);",
-      // a file that has played to its end since its last error gets one more try (contracts E16a)
-      "const sha = c.item.sha256, retry = whole.delete(sha);",
+      // a file gets one more try after an error, again after each play-through to its end (contracts E16a, its first
+      // play-through included), and what is passed over is tried again every five minutes, as the Pi does
+      "const sha = c.item.sha256, retry = !spent.has(sha);\n    spent.add(sha);",
+      "spent.delete(on.item.sha256);",
+      "setInterval(() => {\n    if (!unplayable.size) return;\n    unplayable = new Set();\n    if (!on && !up) advance(-1, true);\n  }, 300000);",
       // what failed for lack of space is fetched again once a deletion has made room
       "failed.forEach((why, sha) => { if (why === 'space') failed.delete(sha); });",
       // nothing left to fetch: what a download given up halfway left behind goes

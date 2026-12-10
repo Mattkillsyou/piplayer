@@ -547,7 +547,7 @@
   function loopPoint(cutting) {
     if (on && !cutting) {
       const end = on.seen && !on.unseen ? on.seen.last + on.seen.step : Infinity;
-      whole.add(on.item.sha256);
+      spent.delete(on.item.sha256);
       if (end < Infinity) tails[tailKey(on)] = Math.max(tails[tailKey(on)] || 0, end);
     }
     if (up && up.ready) return swap();
@@ -654,8 +654,8 @@
   // ---- the playlist on screen ------------------------------------------------------------------------
 
   const ok = new Set();         // sha256 of every file stored whole and checked
-  let unplayable = new Set();   // sha256 of what would not play since the playlist on screen came up
-  const whole = new Set();      // sha256 of what has played to its end since its last error, in this page life
+  let unplayable = new Set();   // sha256 of what would not play since the playlist on screen came up, or the last retry of it
+  const spent = new Set();      // sha256 of what has had its one more try and not played to its end since
   const playable = (it) => ok.has(it.sha256) && !unplayable.has(it.sha256);
 
   // Cues the item that follows index `from`, going round; `now` goes to it at once. With nothing
@@ -668,18 +668,28 @@
   }
 
   // A file that will not play: its element raised `error`, or it could not be read (one that is
-  // only slow is waited for, see waitFor). One that has played to its end since its last error gets
-  // one more try, read afresh into a new element: a crash of the browser's graphics process breaks
-  // a healthy file just so, and a reload plays it again. Otherwise it is passed over, and named in
-  // sync_error, until the playlist changes or the page reloads; so a file that breaks every time
-  // cannot loop.
+  // only slow is waited for, see waitFor). It gets one more try, read afresh into a new element: a
+  // crash of the browser's graphics process breaks a healthy file just so, in its first play-through
+  // too, and a reload plays it again. Broken again before it has played to its end, it is passed
+  // over and named in sync_error; so a file that breaks every time cannot loop.
   function spoiled(c) {
     if (c !== on && c !== up) return;
-    const sha = c.item.sha256, retry = whole.delete(sha);
+    const sha = c.item.sha256, retry = !spent.has(sha);
+    spent.add(sha);
     slots.forEach((s) => { if (s.sha === sha) s.sha = null; }); // no element that holds it is worth going back to
     if (!retry) unplayable.add(sha);
     advance(retry ? c.index - 1 : c.index, c === on);
   }
+
+  // What is passed over is tried again every five minutes, as the Pi tries its playlist again every
+  // tenth cycle (FAULT_RETRY_CYCLES, player/player/daemon.py): two crashes of the graphics process
+  // in a row break the one more try too, and STANDING BY then ends by itself. A file that breaks
+  // every time breaks once each five minutes.
+  setInterval(() => {
+    if (!unplayable.size) return;
+    unplayable = new Set();
+    if (!on && !up) advance(-1, true);
+  }, 300000);
 
   // ---- files: fetch, check, switch -------------------------------------------------------------------
 
