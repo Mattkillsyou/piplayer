@@ -6,7 +6,7 @@ r"""The shell on a real screen, against a stand-in for the player page (standin.
 electron.exe runs the app from source (the folder above this one); any other exe is taken to be the app.
 Windows only; needs Pillow for the grabs.
 
-For about four and a half minutes the kiosk window covers the screen. The test presses Esc, Tab, Space and
+For about six and a half minutes the kiosk window covers the screen. The test presses Esc, Tab, Space and
 Alt+F4, each one only while a window of the app has the keyboard, so no other program ever gets a key. It
 uses its own profile folder and two ports on 127.0.0.1 (the site, and "elsewhere" over TCP and UDP), and kills
 what it started. Nothing it asks of the app leaves this computer, also where the app fails the test.
@@ -27,10 +27,10 @@ What it shows, each as a line "ok" or "FAIL":
   - permissions are refused, except kept storage; so are a download the page starts (no Save dialog) and a paste
     by script
   - a Blob address plays with its sound on and no click, a data: picture loads, a service worker takes the page
-  - the page is loaded again after its process dies, after the GPU process dies, after it stops answering, and
-    after the site took the request for it and never answered; another page of the site that stops answering is
-    left alone (the console's pages wait on a person in confirm(), which looks the same), and so is a page a person
-    went to while the one before it still loaded
+  - the page is loaded again after its process dies, after the GPU process dies, after it stops answering (also
+    before its load event), and after the site took the request for it and never answered; another page of the
+    site that stops answering is left alone (the console's pages wait on a person in confirm(), which looks the
+    same), and so are a page of the site still loading after a minute and the page a person went to from it
   - window.close() from the site's page does not end the app: the window and the page come back
   - a second start leaves the one instance; Quit in the panel and Alt+F4 end the app with exit code 0, also
     while the page refuses to be left (beforeunload)
@@ -82,17 +82,20 @@ self.addEventListener('connect', (e) => {
 OTHER_PAGE = b"""<body style="background:#000"><script>
 onload = () => setTimeout(() => fetch('/report', { method: 'POST', body: '{"other": true}' }).then(() => { for (;;); }), 500);
 </script>"""
-# The page of the site a person leaves for that one while it still loads (a picture that never comes): the load
-# left behind has not failed, and nothing loads the player page over the one the person went to
+# The page of the site a person leaves for that one while it still loads (a picture that never comes). It loads
+# for longer than the app gives a load of the player page (60 s) and is left alone; the load left behind has not
+# failed, and nothing loads the player page over the one the person went to
 LEAVING_PAGE = b"""<body style="background:#000"><img src="/never" alt="">
-<script>setTimeout(() => { location.href = '/other'; }, 1000);</script>"""
+<script>setTimeout(() => { location.href = '/other'; }, 65000);</script>"""
+# A player page that hangs in its head, before its load event: it takes no new load
+HEAD_HANG_PAGE = b"""<head><script>for (;;);</script></head>"""
 
 user32 = ctypes.windll.user32
 user32.GetForegroundWindow.restype = wintypes.HWND
 
 reports = queue.Queue()   # what the stand-in page posted
 elsewhere = []            # whatever reached the other origin: a connection, a request, a UDP packet
-site = {"broken": False, "stall": False, "next": b"", "elsewhere": 0, "plays": 0}   # plays: requests for /play
+site = {"broken": False, "stall": False, "head_hang": False, "next": b"", "elsewhere": 0, "plays": 0}   # plays: requests for /play
 failures = []
 
 
@@ -126,6 +129,9 @@ class Site(Handler):
             if site["stall"]:
                 site["stall"] = False
                 time.sleep(300)   # taken and never answered: the app has to give up on it and ask again
+            elif site["head_hang"]:
+                site["head_hang"] = False
+                self.answer(200, HEAD_HANG_PAGE)
             elif site["broken"]:
                 self.answer(500, WHITE_PAGE + b"broken")
             else:
@@ -410,14 +416,14 @@ def main():
         time.sleep(4)
         check("a redirect elsewhere is not followed", shows("6-redirect"))
         check("and the app goes back to the page", bool(next_report(20)))
-        # Another page of the site, reached from a page left while it still loads, stops answering, and is left
-        # alone: a console page waiting on a person in confirm() looks the same. Its process is ended next, and the
-        # app goes back to the player page.
-        site["next"] = b"other"
-        other = next_report(10)
+        # A page of the site still loading after 65 s is left alone, and so is the page it is left for, which stops
+        # answering: a console page waiting on a person in confirm() looks the same. Its process is ended next, and
+        # the app goes back to the player page.
         plays = site["plays"]
+        site["next"] = b"other"
+        other = next_report(80)
         time.sleep(70)
-        check("another page of the site that does not answer, reached from a page still loading, is left alone for 70 s",
+        check("a page of the site still loading after 65 s, and the page after it that stops answering, are left alone",
               bool(other and other.get("other")) and next_report(0.1) is None and site["plays"] == plays,
               f"there: {bool(other)}, the player page asked for {site['plays'] - plays} times")
         killed = powershell(f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={app.pid}' | Where-Object {{ $_.CommandLine -like "
@@ -440,6 +446,12 @@ def main():
         check("a load the site never answers is made again", bool(back) and time.monotonic() - began < 80,
               f"{time.monotonic() - began:.0f} s")
         print(f"      (back {time.monotonic() - began:.0f} s after the site stopped answering)")
+        site["head_hang"], site["next"] = True, b"reload"   # the next page hangs in its head, before its load event
+        began = time.monotonic()
+        back = next_report(100)
+        check("a page that hangs before its load event is loaded again", bool(back) and time.monotonic() - began < 80,
+              f"{time.monotonic() - began:.0f} s")
+        print(f"      (back {time.monotonic() - began:.0f} s after it hung before its load event)")
         check("nothing at all reached the other origin: no request, no connection, no UDP packet", elsewhere == [],
               str(sorted(set(elsewhere))))
 
