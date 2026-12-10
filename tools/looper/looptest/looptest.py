@@ -41,7 +41,9 @@ other second of the run (the baseline). A second is out of step when
     latest the other can;
   - or two frames in a row both come up 50 ms or more off the timeline of the half second before
     (a stutter the player makes up again inside the half second), each proven 34 ms or more off
-    it the same way;
+    it: the nearest moment the frame's captures allow against that half second's best estimate,
+    where that is many clip frames each grabbed as it came up, else against the nearest moment
+    that half allows;
   - or, at a join, a frame number goes backwards.
 
 A frame that is HELD belongs to every second it was on screen in, however long before it came up
@@ -524,8 +526,13 @@ def analyse(caps, items, loops, cut=False):
         w["shift_proven_ms"] = round(max(bounds[1][0] - bounds[0][1], bounds[0][0] - bounds[1][1]), 1) if all(told) else None
         # A stutter that is made up again inside the half second never moves the middle one: so
         # also two frames in a row both off the timeline of the half second before, each by 50 ms
-        # at the best estimate and by 34 or more at the nearest its captures and that half's allow.
-        far = [0 if ref is None or abs(r["off"] - ref) < BEHIND or (r["early"] - bounds[0][1] if r["off"] > ref else bounds[0][0] - r["late"]) < PROVEN
+        # at the best estimate and by 34 or more at the nearest its captures allow. Proven against
+        # that half's best estimate where it is clip frames each grabbed as it came up: so many pin
+        # it down. Against its latest (or earliest) moment where it rests on a picture's one
+        # estimate or on gdigrab's, either a whole grab gap out at worst: proven that way for every
+        # grab, stutters that a steady 60 a second shows plainly would pass.
+        edge = bounds[0] if any(wide) or any(r["due"] >= still for r in sides[0]) else (ref, ref)
+        far = [0 if ref is None or abs(r["off"] - ref) < BEHIND or (r["early"] - edge[1] if r["off"] > ref else edge[0] - r["late"]) < PROVEN
                else r["off"] - ref for r in playing[lo:hi]]
         w["lag_ms"] = round(max((min(abs(x), abs(y)) for x, y in zip(far, far[1:]) if x * y > 0), default=0), 1)
         w["out_ms"] = max([h[2] for h in w["held"]] + [abs(w["shift_ms"]) if moved(w) else 0, w["lag_ms"]])
@@ -1386,12 +1393,19 @@ def selfcheck(clips_folder):
     # A stutter the player makes up again inside the half second: frames each 33 ms too long, then
     # as much time of frames left out. Four in a row are 50 ms behind twice running and fail, after
     # the join or before it, at 30 and 60 fps; two are never more than the allowed 33 behind.
-    def stutter(k, fps=30, frames=300, lead=0):
-        long, left = range(frames - k, frames) if lead else range(k), range(k * 33 * fps // 1000 + 1) if lead else range(k, k + k * 33 * fps // 1000 + 1)
-        return lambda loop, n: 1 / fps + f if n in long and (loop < 2 if lead else loop) else 0 if n in left and loop else None
+    def stutter(k, fps=30, frames=300, lead=0, over=f):
+        gone = round(k * over * fps)
+        long, left = (range(frames - k, frames), range(gone)) if lead else (range(k), range(k, k + gone))
+        return lambda loop, n: 1 / fps + over if n in long and (loop < 2 if lead else loop) else 0 if n in left and loop else None
     for k, want in ((2, "PASS"), (4, "FAIL"), (6, "FAIL")):
         assert verdict(30, 300, stutter(k)) == want and verdict(60, 600, stutter(k, 60, 600)) == want, (k, want)
     assert verdict(30, 300, stutter(4, lead=1)) == "FAIL" and verdict(30, 300, stutter(2, lead=1)) == "PASS"
+    # Five 60 fps frames each a refresh too long: the last two come up 50 and 67 ms behind, and a
+    # steady 60 a second, as ddagrab gives, proves both against the many frames of the half before.
+    for lead in (0, 1):
+        for phase in (0.03, 0.52, 0.97):
+            got = clip(play(60, 600, stutter(5, 60, 600, lead, 1 / 60), at=steady(60, phase)), 60, 600, 3)
+            assert got["verdict"] == "FAIL" and got["points"][0]["lag_ms"] == 50, (lead, phase, got)
 
     # The grab's pacing. One frame's time too long (33 ms) at every loop point must never fail and
     # two (67 ms) always must, at 30 and 60 fps, however the captures fall: steady at 60, 90, 144
