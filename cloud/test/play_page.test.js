@@ -1,7 +1,7 @@
 // The player page's own files (public/play.js, play-sw.js, play.css). play.js hands the functions
 // that decide things to the test when there is no document: the piece ranges of a file, what to
 // fetch next, when to switch playlists, what to delete, how long an item is shown, where a video's
-// picture ends, whether a stored file's first bytes are of the kind its name says, the text of
+// picture ends, whether a stored file's first bytes are of the class its name says, the text of
 // sync_error and the sync query. The service worker runs here whole, against stand-ins for its
 // globals. What the server does with a computer is in computers.test.js, the page's frame in
 // looper_pages.test.js.
@@ -177,32 +177,46 @@ describe("play.js: where a video's picture ends", () => {
 
 describe("play.js: a stored file's first bytes", () => {
   const bytes = (...parts) => new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...p].map((c) => c.charCodeAt(0)) : [p])).concat(Array(16).fill(0)));
-  const JPEG = bytes(0xff, 0xd8, 0xff, 0xe0), PNG = bytes(0x89, "PNG\r\n", 0x1a, "\n"), GIF = bytes("GIF89a"), WEBP = bytes("RIFF", 1, 2, 3, 4, "WEBPVP8 ");
+  const JPEG = bytes(0xff, 0xd8, 0xff, 0xe0), PNG = bytes(0x89, "PNG\r\n", 0x1a, "\n"), GIF = bytes("GIF89a"), GIF87 = bytes("GIF87a"), WEBP = bytes("RIFF", 1, 2, 3, 4, "WEBPVP8 ");
   const BMP = bytes("BM"), MP4 = bytes(0, 0, 0, 0x20, "ftypisom"), MOV = bytes(0, 0, 0, 0x14, "ftypqt  "), MKV = bytes(0x1a, 0x45, 0xdf, 0xa3);
-  const AVIF = bytes(0, 0, 0, 0x1c, "ftypavif");
+  // an old QuickTime file has no ftyp: it starts with one of these atoms
+  const OLD = ["moov", "mdat", "free", "skip", "wide"].map((atom) => bytes(0, 0, 0, 8, atom));
+  const AVIF = bytes(0, 0, 0, 0x1c, "ftypavif"), HEIC = bytes(0, 0, 0, 0x18, "ftypheic");
+  const PICTURES = ["a.jpg", "a.JPEG", "a.png", "a.gif", "a.webp", "a.bmp"], VIDEOS = ["a.mp4", "a.MOV", "a.m4v", "a.mkv", "a.webm"];
 
-  it("are those of the kind its name says, for each of the eleven kinds an upload may be (src/uploads.js)", () => {
-    for (const [name, b] of [["a.jpg", JPEG], ["a.JPEG", JPEG], ["a.png", PNG], ["a.gif", GIF], ["a.webp", WEBP], ["a.bmp", BMP],
-      ["a.mp4", MP4], ["a.MOV", MOV], ["a.m4v", MP4], ["a.mkv", MKV], ["a.webm", MKV]]) expect(play.looksLike(name, b), name).toBe(true);
+  it("a picture's name takes the bytes of any of the five picture kinds: a JPEG named .png plays, as it does on a Pi (contracts E20)", () => {
+    for (const name of PICTURES) for (const b of [JPEG, PNG, GIF, GIF87, WEBP, BMP]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 4)}`).toBe(true);
   });
 
-  it("of another kind, of no kind or too few cannot play: an AVIF named .jpg or .png included", () => {
+  it("a video's name takes any video container: ISO BMFF or QuickTime by the box type at byte 4, an old QuickTime file's first atom, Matroska and WebM", () => {
+    for (const name of VIDEOS) for (const b of [MP4, MOV, MKV, ...OLD]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 8)}`).toBe(true);
+  });
+
+  it("bytes of the other class, of no kind or too few cannot play: an AVIF or a HEIC named .jpg or .png included", () => {
+    for (const name of PICTURES) for (const b of [AVIF, HEIC, MP4, MOV, MKV, ...OLD]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 8)}`).toBe(false);
+    for (const name of VIDEOS) for (const b of [JPEG, PNG, GIF, WEBP, BMP]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 4)}`).toBe(false);
     expect(play.looksLike("poster.jpg", AVIF)).toBe(false);
-    expect(play.looksLike("sign.png", AVIF)).toBe(false);
-    expect(play.looksLike("a.jpg", PNG)).toBe(false);
-    expect(play.looksLike("a.png", JPEG)).toBe(false);
     expect(play.looksLike("a.webp", bytes("RIFF", 1, 2, 3, 4, "AVI "))).toBe(false);
-    expect(play.looksLike("a.bmp", GIF)).toBe(false);
-    expect(play.looksLike("a.mp4", MKV)).toBe(false);
-    expect(play.looksLike("a.webm", MP4)).toBe(false);
     expect(play.looksLike("a.gif", bytes("GIF7"))).toBe(false);
+    expect(play.looksLike("a.mp4", bytes(0, 0, 0, 1, 0x67, 0x64, 0, 0x1f))).toBe(false); // H.264 with no container, as some .mp4 files on this disk are
     expect(play.looksLike("a.txt", JPEG)).toBe(false);
     expect(play.looksLike("jpg", JPEG)).toBe(false);
     expect(play.looksLike("a.jpg", new Uint8Array([0xff, 0xd8]))).toBe(false);
     expect(play.looksLike("a.jpg", new Uint8Array(0))).toBe(false);
   });
 
-  it("is a check of the kind, not of what is inside: AV1 in an MP4 box passes", () => {
+  it("a picture's signature is the browser's own: GIF8, \\x89PNG or RIFF....WEBP with a box after it is an AVIF to the browser, and cannot play", () => {
+    // Each of these is also an ISO BMFF file whose ftyp box is as long as 'GIF8', '\x89PNG' or 'RIFF'
+    // read as a size: the browser's own sniff passes over GIF, PNG and WebP for it and decodes an AVIF.
+    expect(play.looksLike("poster.gif", bytes("GIF8ftypavif"))).toBe(false);
+    expect(play.looksLike("poster.png", bytes(0x89, "PNGftypavif"))).toBe(false);
+    expect(play.looksLike("poster.webp", bytes("RIFFftypWEBPavif"))).toBe(false);
+    // the WebP signature needs its 14 bytes: RIFF, a size, WEBP and a chunk that starts VP
+    expect(play.looksLike("a.webp", bytes("RIFF", 1, 2, 3, 4, "WEBPVP8L"))).toBe(true);
+    expect(play.looksLike("a.webp", new Uint8Array([..."RIFF\x01\x02\x03\x04WEBPV"].map((c) => c.charCodeAt(0))))).toBe(false);
+  });
+
+  it("is a check of the class, not of what is inside: AV1 in an MP4 box passes", () => {
     expect(play.looksLike("clip.mp4", bytes(0, 0, 0, 0x20, "ftypav01"))).toBe(true);
     expect(play.looksLike("clip.mp4", AVIF)).toBe(true);
   });
@@ -654,8 +668,8 @@ describe("the page's files as the server sends them", () => {
       "if (document.hidden || (c.s && !c.s.v.readyState)) waitFor(c); else cue(c.item, c.index);",
       // a screenshot due in the half second before a swap is put off by 600 ms, once
       "if (armed && !putOff) {",
-      // no stored file reaches a decoder unless its first bytes are of the kind its name says
-      "if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, 12).arrayBuffer()))) throw new Error('not the kind its name says');",
+      // no stored file reaches a decoder unless its first bytes are of the class its name says; 14 bytes, the WebP signature's length
+      "if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, 14).arrayBuffer()))) throw new Error('not the class its name says');",
     ]) expect(js).toContain(rule);
   });
 
