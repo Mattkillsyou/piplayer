@@ -209,6 +209,24 @@ describe("play.js: where a video's picture ends", () => {
     expect(vfr.last).toBeCloseTo(2.9, 9);
     expect(end(vfr)).toBeCloseTo(3, 9);
   });
+
+  it("a file keeps the end of the play-through whose frames came closest together, and of two as close the later end", () => {
+    const step = 1 / 30, frames = (shown) => { let seen; for (let n = 0; n < 60; n++) if (shown(n)) seen = play.seenAfter(seen, n * step); return seen; };
+    const quiet = frames(() => true), busy = frames((n) => n % 2), late = frames((n) => n < 57);
+    // a busy thread whose frame callbacks miss every other frame: the step that came most often is two frames, the end one frame late
+    expect(busy.last + busy.step).toBeCloseTo(61 * step, 9);
+    let tail = play.kept(undefined, busy);
+    expect(tail.end).toBeCloseTo(61 * step, 9);
+    tail = play.kept(tail, quiet); // the quiet play-through after it corrects it
+    expect(tail.end).toBeCloseTo(2, 9);
+    expect(play.kept(tail, busy)).toBe(tail); // and a busy one after that does not move it
+    // one that missed its last frames (a busy moment at its very end) keeps nothing over the later end
+    expect(play.kept(tail, late)).toBe(tail);
+    expect(play.kept(play.kept(undefined, late), quiet).end).toBeCloseTo(2, 9);
+    // one frame only: no end
+    expect(play.kept(tail, play.seenAfter(undefined, 0.5))).toBe(tail);
+    expect(play.kept(undefined, play.seenAfter(undefined, 0.5))).toBe(undefined);
+  });
 });
 
 describe("play.js: a stored file's first bytes", () => {
@@ -724,11 +742,10 @@ describe("the page's files as the server sends them", () => {
       "if (c) spoiled(c); else if (on && on.s === s) cut();",
       // the end a cue learns is its file's and cut-off's only once that play-through reaches its end in sight (not at a cut)
       "c.seen = seenAfter(c.seen, m.mediaTime);",
-      "const left = (endOf(v.duration, s.first, c.seconds, tails[tailKey(c)]) - m.mediaTime) * 1000;",
+      "const tail = tails[tailKey(c)];\n          const left = (endOf(v.duration, s.first, c.seconds, tail && tail.end) - m.mediaTime) * 1000;",
       "const tailKey = (c) => c.item.sha256 + ':' + (c.seconds || '');",
       "document.addEventListener('visibilitychange', () => { if (on) on.unseen = true; });",
-      "const end = on.seen && !on.unseen ? on.seen.last + on.seen.step : Infinity;",
-      "if (end < Infinity) tails[tailKey(on)] = Math.max(tails[tailKey(on)] || 0, end);",
+      "if (on.seen && !on.unseen) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);",
       // a pause from outside: the video on screen goes on at once, or when the page is shown again
       "if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);",
       "v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });",

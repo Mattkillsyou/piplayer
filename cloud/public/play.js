@@ -99,6 +99,17 @@
     return { last: time, step: n > (seen.count[Math.round(seen.step * 1000)] || 0) ? step : seen.step, count: seen.count };
   }
 
+  // The end a file keeps (`tail`: what it kept before, or nothing) after a play-through to its end in
+  // sight showed `seen`: that of the play-through whose frames came closest together, and of two as
+  // close the later one. A busy thread misses frames, so its step is longer, never shorter: one that
+  // missed every other frame learns a step of two frames and an end a frame late, which a quiet
+  // play-through then corrects, and a busy one never moves the end a quiet one showed.
+  function kept(tail, seen) {
+    const end = seen.last + seen.step, step = Math.round(seen.step * 1000);
+    if (!(end < Infinity)) return tail;
+    return !tail || step < tail.step || (step === tail.step && end > tail.end) ? { end, step } : tail;
+  }
+
   // Whether a file's first bytes are of the class its name says, for the eleven kinds an upload may
   // be (src/uploads.js): a picture's name needs the bytes of one of the five picture kinds, a video's
   // name those of a video container (contracts E20). Files named for another kind of their class are
@@ -201,7 +212,7 @@
   }
 
   if (typeof document === 'undefined') { // the tests: no page to run
-    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, tooBig, endOf, seenAfter, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, tooBig, endOf, seenAfter, kept, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
     return;
   }
 
@@ -396,7 +407,7 @@
   let sound = !!looper; // a browser is silent until the Start click
   let lag = 0;          // ms from an animation frame's timestamp to the display, by the latest frame presented
   let starts = {};      // sha256 -> the head starts that file's last five starts would have needed, ms
-  const tails = {};     // tailKey -> where its picture ends, as the frames of its play-throughs to the end showed it (media seconds)
+  const tails = {};     // tailKey -> where its picture ends, as the frames of its play-throughs to the end showed it: { end (media seconds), step (ms) }
   let due = 0;          // when what is on screen ends, on the clock of animation frame timestamps
   let armed = false;    // that end is under half a second away: the head start is set and the swap watched for
   let kicked = false;   // the head start's moment has come
@@ -472,7 +483,8 @@
           // The cue learns where the picture ends as it plays; the file keeps that at the loop point
           // of a play-through that reached its end in sight (loopPoint), so only a whole one ever sets the end.
           c.seen = seenAfter(c.seen, m.mediaTime);
-          const left = (endOf(v.duration, s.first, c.seconds, tails[tailKey(c)]) - m.mediaTime) * 1000; // ms from this frame's coming up to the end
+          const tail = tails[tailKey(c)];
+          const left = (endOf(v.duration, s.first, c.seconds, tail && tail.end) - m.mediaTime) * 1000; // ms from this frame's coming up to the end
           if (left <= 500) aim(now + left);
         }
       });
@@ -584,10 +596,9 @@
   // a loop point.
   function loopPoint(cutting) {
     if (on && !cutting) {
-      const end = on.seen && !on.unseen ? on.seen.last + on.seen.step : Infinity;
       spent.delete(on.item.sha256);
       retrying.delete(on.item.sha256);
-      if (end < Infinity) tails[tailKey(on)] = Math.max(tails[tailKey(on)] || 0, end);
+      if (on.seen && !on.unseen) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);
     }
     if (up && up.ready) return swap();
     if (late) return;
