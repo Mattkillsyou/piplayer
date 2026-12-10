@@ -308,6 +308,14 @@ describe("play.js: where a video's picture ends", () => {
     expect(play.kept(undefined, play.seenAfter(undefined, 0.5))).toBe(undefined);
   });
 
+  it("two play-throughs whose steps differ by a microsecond, as a file's media times do in Chrome, come as close: the later end", () => {
+    // Chrome's media times are whole microseconds, so the steps of a file of 30 frames a second alternate 33333 and 33334 µs
+    const at = (n) => Math.round((n * 1e6) / 30) / 1e6, frames = (from, to) => { let seen; for (let n = from; n < to; n++) seen = play.seenAfter(seen, at(n)); return seen; };
+    const late = frames(0, 57), quiet = frames(1, 60);
+    expect(quiet.step).not.toBe(late.step); // kept() compares them by the millisecond
+    expect(play.kept(play.kept(undefined, late), quiet).end).toBeCloseTo(2, 5);
+  });
+
   it("is learned only for a file with sound, or whose duration the browser does not know: without sound the duration is the last frame's end", () => {
     // hold.mp4: 30 frames a second to 0.967 s, its last frame at 1.0 s held to 3.0 s, no sound. Its learned end, 1.033 s, cut that frame at every loop.
     expect(play.mayEndEarly({ webkitAudioDecodedByteCount: 0, duration: 3 })).toBe(false);
@@ -403,6 +411,7 @@ describe("play.js: a stored file's first bytes", () => {
     expect(play.looksLike("a.webm", head(2043))).toBe(false); // ends at 2049: matroska scores 0 there, and an ADTS run in those bytes wins
     expect(play.looksLike("a.mkv", head(100, 40))).toBe(false); // a header longer than the file
     expect(play.looksLike("a.mkv", bytes(0x1a, 0x45, 0xdf, 0xa3, 0, 0x11, 0x22, 0x33))).toBe(false); // no length at all
+    expect(play.looksLike("a.mkv", bytes(0x1a, 0x45, 0xdf, 0xa3, 0))).toBe(false); // nor with zeros after it, where one would read a length of 0
     expect(play.looksLike("a.webm", bytes(0x1a, 0x45, 0xdf, 0xa3, 1, 0, 0, 0, 0x10, 0, 0, 0, 0x42, 0x82, 0x84, "webm"))).toBe(false); // 256 MiB
   });
 
