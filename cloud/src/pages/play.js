@@ -34,8 +34,8 @@ const MASTHEAD = `<header class="masthead">
 // script, style or data attribute, which the site's CSP would block anyway. #play-setup starts
 // hidden so that a computer that is already a looper never flashes this screen. Anyone signed in
 // also gets a plain Sign out form: on a public computer the session would otherwise outlive a
-// viewer, a failed Add or someone who walks away before naming (only Add ends it). It sends
-// next=/play, so the sign-in after it comes back here (contracts E21).
+// viewer, a failed Add or someone who walks away before naming (on this page only Add ends it).
+// It sends next=/play, so the sign-in after it comes back here (contracts E21).
 function playPage(ctx) {
   const viewer = ctx.user && ctx.user.role === "viewer";
   const canAdd = ctx.user && !viewer;
