@@ -112,7 +112,7 @@
       q.set('current_filename', on.item.filename);
     }
     q.set('player_version', looper ? looper.version : '1.0.0');
-    q.set('sync_error', error);
+    q.set('sync_error', error.slice(0, 200)); // the Pi's cut, and all the console keeps: a long list would pass the edge's URL limit and fail every sync
     q.set('pi_model', (looper && { win32: 'Windows app', darwin: 'Mac app' }[looper.platform]) || 'Browser');
     return q.toString();
   }

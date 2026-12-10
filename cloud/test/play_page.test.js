@@ -242,6 +242,18 @@ describe("play.js: the sync query", () => {
     expect(q).not.toMatch(/current_/);
   });
 
+  it("sync_error is cut to its first 200 characters, as the Pi cuts it: 400 failing names give 200", () => {
+    const many = Array.from({ length: 400 }, (_, n) => item(n.toString(16).padStart(64, "0"), { filename: `clip-${n}.mp4` }));
+    const m = manifest("h", many);
+    const error = play.syncError(m, m, new Set(many.map((it) => it.sha256)), new Map([[many[0].sha256, "space"]]));
+    expect(error.length).toBeGreaterThan(5000);
+    const q = play.syncQuery(cue(3, "clip-3.mp4"), error, undefined);
+    expect(params(q).sync_error).toBe(error.slice(0, 200));
+    expect(params(q).sync_error).toHaveLength(200);
+    expect(params(q).sync_error).toMatch(/^no space left on device; cannot play: clip-0\.mp4, clip-1\.mp4, /);
+    expect(q.length).toBeLessThan(400);
+  });
+
   it("in a browser the version is 1.0.0 and the model Browser; nothing else is ever sent", () => {
     const q = play.syncQuery(cue(1, "b.mp4"), "", undefined);
     expect(params(q)).toEqual({ player_status: "playing", current_position: "1", current_filename: "b.mp4", player_version: "1.0.0", sync_error: "", pi_model: "Browser" });
