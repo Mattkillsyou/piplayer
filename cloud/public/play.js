@@ -110,6 +110,13 @@
     return !tail || step < tail.step || (step === tail.step && end > tail.end) ? { end, step } : tail;
   }
 
+  // Whether a video's picture can end before its duration, so that an end is learned: when a sound
+  // runs on past its last frame. Without sound the duration is where the last frame ends, and that
+  // frame may be held long (a still at the end), which a learned end would cut at every loop. A
+  // muted video decodes its sound too. A file whose duration the browser does not know keeps
+  // learning, and so does every file in a browser that does not count the sound it decodes.
+  const mayEndEarly = (v) => v.webkitAudioDecodedByteCount !== 0 || !(v.duration < Infinity);
+
   // Whether a file's first bytes are of the class its name says, for the eleven kinds an upload may
   // be (src/uploads.js): a picture's name needs the bytes of one of the five picture kinds, a video's
   // name those of a video container (contracts E20). Files named for another kind of their class are
@@ -212,7 +219,7 @@
   }
 
   if (typeof document === 'undefined') { // the tests: no page to run
-    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, tooBig, endOf, seenAfter, kept, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, tooBig, endOf, seenAfter, kept, mayEndEarly, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
     return;
   }
 
@@ -598,7 +605,7 @@
     if (on && !cutting) {
       spent.delete(on.item.sha256);
       retrying.delete(on.item.sha256);
-      if (on.seen && !on.unseen) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);
+      if (on.seen && !on.unseen && mayEndEarly(on.s.v)) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);
     }
     if (up && up.ready) return swap();
     if (late) return;

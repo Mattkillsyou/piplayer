@@ -227,6 +227,15 @@ describe("play.js: where a video's picture ends", () => {
     expect(play.kept(tail, play.seenAfter(undefined, 0.5))).toBe(tail);
     expect(play.kept(undefined, play.seenAfter(undefined, 0.5))).toBe(undefined);
   });
+
+  it("is learned only for a file with sound, or whose duration the browser does not know: without sound the duration is the last frame's end", () => {
+    // hold.mp4: 30 frames a second to 0.967 s, its last frame at 1.0 s held to 3.0 s, no sound. Its learned end, 1.033 s, cut that frame at every loop.
+    expect(play.mayEndEarly({ webkitAudioDecodedByteCount: 0, duration: 3 })).toBe(false);
+    expect(play.mayEndEarly({ webkitAudioDecodedByteCount: 16052, duration: 3 })).toBe(true); // a muted video decodes its sound too
+    expect(play.mayEndEarly({ webkitAudioDecodedByteCount: 0, duration: Infinity })).toBe(true); // a WebM with no duration in it
+    expect(play.mayEndEarly({ webkitAudioDecodedByteCount: 0, duration: NaN })).toBe(true);
+    expect(play.mayEndEarly({ duration: 3 })).toBe(true); // a browser that does not count it learns as before
+  });
 });
 
 describe("play.js: a stored file's first bytes", () => {
@@ -745,7 +754,7 @@ describe("the page's files as the server sends them", () => {
       "const tail = tails[tailKey(c)];\n          const left = (endOf(v.duration, s.first, c.seconds, tail && tail.end) - m.mediaTime) * 1000;",
       "const tailKey = (c) => c.item.sha256 + ':' + (c.seconds || '');",
       "document.addEventListener('visibilitychange', () => { if (on) on.unseen = true; });",
-      "if (on.seen && !on.unseen) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);",
+      "if (on.seen && !on.unseen && mayEndEarly(on.s.v)) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);",
       // a pause from outside: the video on screen goes on at once, or when the page is shown again
       "if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);",
       "v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });",
