@@ -73,9 +73,50 @@
   // of 600 MB held that thread for 32 s, one of 100 MiB for 1.2 s and for 2.6 s on a thread four
   // times slower, one of 32 MiB under 60 ms there (Chrome 158, Electron 26 and 45); a valid one whose
   // frame comes after a long chunk does the same. The bytes pick the decoder, not the name, so the
-  // first bytes say what is a WebP. A GIF, PNG, JPEG or BMP of any size can play.
+  // first bytes say what is a WebP. A JPEG or BMP of any size can play, a GIF or PNG when its frames
+  // lie near enough (framed).
   const WEBP_MAX = 33554432;
   const tooBig = (item, bytes) => item.size_bytes > WEBP_MAX && /^RIFF[\s\S]{4}WEBP/.test(String.fromCharCode.apply(null, bytes.slice(0, 12)));
+
+  // A GIF or PNG over 32 MiB holds that thread the same way when its frames lie far apart: Chromium
+  // reads again all it has since the last frame it found (Chrome 158 and Electron 45, not Electron 26).
+  // A crafted PNG of 300 MB with one long chunk before its first IDAT held it 10 to 11.5 s at every
+  // cycle, a GIF with 300 MB between two frames 3 to 6 s, either at 32 MiB under 100 ms. So a PNG's
+  // first IDAT starts at most 32 MiB in (real ones start it within 10 kB), and a GIF has a frame
+  // start in every 32 MiB up to its trailer. The walk reads 1 MiB at a time, with little work
+  // between two reads, and stops 32 MiB past the last frame start.
+  async function framed(blob) {
+    if (blob.size <= WEBP_MAX) return true;
+    const head = String.fromCharCode.apply(null, new Uint8Array(await blob.slice(0, 8).arrayBuffer())), png = /^\x89PNG\r\n\x1A\n/.test(head);
+    if (!png && !/^GIF8[79]a/.test(head)) return true;
+    let at = png ? 8 : 10, last = 0, mode = 'screen', base = 0, view = new DataView(new ArrayBuffer(0));
+    for (;;) {
+      if (at - last > WEBP_MAX) return false;
+      if (at + (png ? 8 : 1) > base + view.byteLength) {
+        if (at + (png ? 8 : 1) > blob.size) return true; // the end of the file, at most 32 MiB past the last frame start
+        base = at;
+        view = new DataView(await blob.slice(at, at + 1048576).arrayBuffer());
+      }
+      const b = view.getUint8(at - base);
+      if (png) { // a chunk: its length, its type
+        if (view.getUint32(at - base + 4) === 0x49444154) return true; // IDAT
+        at += 12 + view.getUint32(at - base);
+      } else if (mode === 'data') { // the length of a sub-block; 0 ends them
+        at += b + 1;
+        if (!b) mode = 'block';
+      } else if (mode !== 'block') { // the packed byte of the screen or of an image: a colour table follows when its top bit is set
+        at += (b & 0x80 ? 3 << ((b & 7) + 1) : 0) + (mode === 'screen' ? 3 : 2);
+        mode = mode === 'screen' ? 'block' : 'data';
+      } else if (b === 0x2C) { // an image: a frame starts
+        last = at;
+        at += 9;
+        mode = 'image';
+      } else if (b === 0x21) { // an extension: its label, then sub-blocks
+        at += 2;
+        mode = 'data';
+      } else return true; // the trailer, or a byte no decoder reads past
+    }
+  }
 
   // Where a video's picture ends, in media seconds: at its duration, at the end of its cut-off
   // (`seconds` from its first frame's time `first`), or where its frames have shown the picture to
@@ -219,7 +260,7 @@
   }
 
   if (typeof document === 'undefined') { // the tests: no page to run
-    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, tooBig, endOf, seenAfter, kept, mayEndEarly, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, tooBig, framed, endOf, seenAfter, kept, mayEndEarly, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
     return;
   }
 
@@ -315,14 +356,18 @@
   const pieces = (item) => store('readonly', (s) => ranges(item.size_bytes).map((r, i) => s.get(item.sha256 + ':' + i)));
   // An address a <video> or an <img> plays a stored file from: a Blob of its pieces, which the
   // browser reads off the disk as they are played. A file is never in memory whole. None is made for
-  // a WebP too big to show, or for a file whose first bytes are not of the class its name says: it
-  // cannot play. Checked each time a stored file is read for the stage, so a file stored before the
-  // checks came in is held to them too.
+  // a WebP too big to show, for a file whose first bytes are not of the class its name says, or for
+  // a GIF or PNG whose frames lie too far apart. Checked each time a stored file is read for the
+  // stage, so a file stored before the checks came in is held to them too; a file framed() passed is
+  // not walked again.
+  const near = {}; // sha256 -> true once framed() passed the file
   const source = (item) => pieces(item).then(async (list) => {
     const head = new Uint8Array(await list[0].slice(0, PROBE).arrayBuffer());
     if (tooBig(item, head)) throw new Error('too big a WebP');
     if (!looksLike(item.filename, head)) throw new Error('not the class its name says');
-    return URL.createObjectURL(new Blob(list, { type: list[0].type }));
+    const file = new Blob(list, { type: list[0].type });
+    if (!near[item.sha256] && !(near[item.sha256] = await framed(file))) throw new Error('frames too far apart');
+    return URL.createObjectURL(file);
   });
 
   // ---- the device API --------------------------------------------------------------------------------
