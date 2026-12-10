@@ -575,6 +575,10 @@ describe("the page's files as the server sends them", () => {
       "c.tail = tailAfter(c.tail, c.seconds, m.mediaTime, s.prev);",
       "const left = (endOf(v.duration, s.first, c.seconds, tails[c.item.sha256]) - m.mediaTime) * 1000;",
       "if (on && !cutting) {\n      const sha = on.item.sha256;\n      whole.add(sha);\n      if (on.tail) tails[sha] = Math.max(tails[sha] || 0, on.tail);\n    }",
+      // a pause from outside: the video on screen goes on at once, or when the page is shown again
+      "if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);",
+      "v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });",
+      "document.addEventListener('visibilitychange', goOn);",
     ]) expect(js).toContain(rule);
   });
 
