@@ -1,6 +1,7 @@
 // The player page's own files (public/play.js, play-sw.js, play.css). play.js hands the functions
 // that decide things to the test when there is no document: the piece ranges of a file, what to
-// fetch next, when to switch playlists, what to delete, how long an item is shown, the text of
+// fetch next, when to switch playlists, what to delete, how long an item is shown, where a video's
+// picture ends, whether a stored file's first bytes are of the kind its name says, the text of
 // sync_error and the sync query. The service worker runs here whole, against stand-ins for its
 // globals. What the server does with a computer is in computers.test.js, the page's frame in
 // looper_pages.test.js.
