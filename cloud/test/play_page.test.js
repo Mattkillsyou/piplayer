@@ -653,6 +653,8 @@ describe("the page's files as the server sends them", () => {
       "if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);",
       "v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });",
       "document.addEventListener('visibilitychange', goOn);",
+      // and the video that comes up already started: a pause from outside in its head start stopped it underneath
+      "on = c;\n    up = null;\n    if (c.started) goOn();",
       // a file gets one more try after an error, again after each play-through to its end (contracts E16a, its first
       // play-through included), and what is passed over is tried again every five minutes, as the Pi does
       "const sha = c.item.sha256, retry = !spent.has(sha);\n    spent.add(sha);",

@@ -588,8 +588,13 @@
     const top = c.picture ? img : c.s.v;
     [img, slots[0].v, slots[1].v].forEach((el) => el.classList.toggle('on', el === top));
     idle.hidden = true;
+    // What comes up may have been started underneath already and paused from outside since: a media
+    // key in its head start pauses both videos, and only the one on screen goes on. start(c) above did
+    // nothing for it, and a paused video gives no frame, no `ended` and no timeupdate, so it would hold
+    // its first frame for good. goOn sets it going once it is `on`.
     on = c;
     up = null;
+    if (c.started) goOn();
     begin();
     armed = kicked = late = false;
     if (old && old.picture) {
