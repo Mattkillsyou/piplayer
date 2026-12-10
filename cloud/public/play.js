@@ -505,12 +505,14 @@
     });
     v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });
     // A video swapped out as it ends can still deliver its `ended` afterwards: that one is no loop point.
-    // One that comes well before the end its frames counted down to is a picture that ended before its
-    // duration, with no sound decoded behind it (a sound the browser cannot decode, AC-3 or DTS, or a
-    // duration longer than the frames): that end is learned too (loopPoint).
+    // One that comes well before the end its frames counted down to, once that end was under half a
+    // second away (armed), is a picture that ended before its duration, with no sound decoded behind it
+    // (a sound the browser cannot decode, AC-3 or DTS, or a duration longer than the frames): that end is
+    // learned too (loopPoint). One that comes before the countdown began ends a last frame held longer
+    // than that (a still at the end), which a learned end would cut to one frame at every loop.
     v.addEventListener('ended', () => {
       if (!on || on.s !== s) return;
-      on.early = performance.now() < on.ends - 50;
+      on.early = armed && performance.now() < on.ends - 50;
       loopPoint();
     });
     v.addEventListener('timeupdate', () => { if (on && on.s === s && on.seconds && v.currentTime >= (s.first || 0) + on.seconds) loopPoint(); });

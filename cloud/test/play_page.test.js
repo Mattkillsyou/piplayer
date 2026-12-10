@@ -845,9 +845,11 @@ describe("the page's files as the server sends them", () => {
       "document.addEventListener('visibilitychange', () => { if (on) on.unseen = true; });",
       "if (on.seen && !on.unseen && (on.early || mayEndEarly(on.s.v))) tails[tailKey(on)] = kept(tails[tailKey(on)], on.seen);",
       // and so does a play-through whose `ended` came well before the end its frames counted down to, on the display's clock:
-      // a sound the browser does not decode (AC-3, DTS) or a duration longer than the frames held the next clip's first frame at every loop point
+      // a sound the browser does not decode (AC-3, DTS) or a duration longer than the frames held the next clip's first frame at every loop point;
+      // only once that countdown began: an `ended` before it closes a still held past it (hold.mp4's picture with AC-3, or in a WebM
+      // whose duration is longer), which the end it taught cut to one frame from the second loop on
       "c.ends = m.expectedDisplayTime + left;",
-      "on.early = performance.now() < on.ends - 50;\n      loopPoint();",
+      "on.early = armed && performance.now() < on.ends - 50;\n      loopPoint();",
       // a pause from outside: the video on screen goes on at once, or when the page is shown again
       "if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);",
       "v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });",
