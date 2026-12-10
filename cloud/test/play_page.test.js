@@ -143,6 +143,32 @@ describe("play.js: how an item is shown", () => {
   });
 });
 
+describe("play.js: where a video's picture ends", () => {
+  it("at its duration, its cut-off from its first frame or its learned end, whichever comes first", () => {
+    expect(play.endOf(3, 0, null, undefined)).toBe(3); // nothing learned yet: no NaN, no 0
+    expect(play.endOf(3, 0, null, 0)).toBe(3);
+    expect(play.endOf(2.6, 0, null, 2)).toBe(2); // a sound that runs on 0.6 s past the last frame
+    expect(play.endOf(3, 0.021333, 1.5, undefined)).toBe(0.021333 + 1.5);
+    expect(play.endOf(3, 0, 1.5, 2.9)).toBe(1.5);
+    expect(play.endOf(3, 0, 5, 2.9)).toBe(2.9);
+  });
+
+  it("a play-through learns the time of the frame due after its latest, and one with a cut-off learns nothing", () => {
+    const step = 1 / 30;
+    let tail;
+    for (let n = 0; n < 60; n++) tail = play.tailAfter(tail, null, n * step, n ? (n - 1) * step : undefined);
+    expect(tail).toBeCloseTo(2, 9); // 60 frames at 30 fps: the picture ends at 2 s, whatever the sound does
+    expect(play.tailAfter(2, null, 0.5, 0.4666)).toBe(2); // the latest end stays
+    expect(play.tailAfter(undefined, null, 0, undefined)).toBeUndefined(); // the first frame has no step
+    expect(play.tailAfter(2, null, 0, 1.9666)).toBe(2); // nor has the first frame after a rewind
+    // a clip cut at 1.5 s, then shown whole (a playlist change or the cut removed): the cut taught nothing
+    let cut;
+    for (let n = 0; n < 46; n++) cut = play.tailAfter(cut, 1.5, n * step, n ? (n - 1) * step : undefined);
+    expect(cut).toBeUndefined();
+    expect(play.endOf(3, 0, null, cut)).toBe(3);
+  });
+});
+
 describe("play.js: the item after this one", () => {
   const all = () => true;
   it("goes round in array order, for ever", () => {
@@ -545,6 +571,10 @@ describe("the page's files as the server sends them", () => {
       "const end = pieceEnd(",
       // the element on screen that breaks after the copy underneath (the same file) told first goes to the fresh copy
       "if (c) spoiled(c); else if (on && on.s === s) cut();",
+      // the end a cue learns is the file's only once that play-through reaches its end (not at a cut)
+      "c.tail = tailAfter(c.tail, c.seconds, m.mediaTime, s.prev);",
+      "const left = (endOf(v.duration, s.first, c.seconds, tails[c.item.sha256]) - m.mediaTime) * 1000;",
+      "if (on && !cutting) {\n      const sha = on.item.sha256;\n      whole.add(sha);\n      if (on.tail) tails[sha] = Math.max(tails[sha] || 0, on.tail);\n    }",
     ]) expect(js).toContain(rule);
   });
 

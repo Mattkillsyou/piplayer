@@ -66,6 +66,18 @@
     return { picture: false, seconds: eff };
   }
 
+  // Where a video's picture ends, in media seconds: at its duration, at the end of its cut-off
+  // (`seconds` from its first frame's time `first`), or where its frames have shown the picture to
+  // end (`tail`, none until it is learned), whichever comes first. `duration` is the end of the
+  // longest track: a sound that runs on past the last frame would hold that frame at every loop point.
+  const endOf = (duration, first, seconds, tail) => Math.min(duration, seconds ? first + seconds : Infinity, tail || Infinity);
+
+  // What a play-through has taught of where its picture ends, after a frame at `time` that came
+  // after a frame at `prev`: the time of the frame due after it (its time plus the step between
+  // them), the latest of those. `prev` is undefined, or later, when there is no frame before. A
+  // play-through with a cut-off (`seconds`) teaches nothing: it stops before the picture ends.
+  const tailAfter = (tail, seconds, time, prev) => (!seconds && time > prev ? Math.max(tail || 0, 2 * time - prev) : tail);
+
   // The index of the item that follows index `from`, going round, or -1 when none can be played.
   function nextIndex(list, from, playable) {
     for (let k = 1; k <= list.length; k++) {
@@ -133,7 +145,7 @@
   }
 
   if (typeof document === 'undefined') { // the tests: no page to run
-    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, endOf, tailAfter, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
     return;
   }
 
@@ -320,7 +332,7 @@
   let sound = !!looper; // a browser is silent until the Start click
   let lag = 0;          // ms from an animation frame's timestamp to the display, by the latest frame presented
   let starts = {};      // sha256 -> the head starts that file's last five starts would have needed, ms
-  const tails = {};     // sha256 -> where its picture ends, as its frames have shown it (media seconds)
+  const tails = {};     // sha256 -> where its picture ends, as the frames of its play-throughs to the end showed it (media seconds)
   let due = 0;          // when what is on screen ends, on the clock of animation frame timestamps
   let armed = false;    // that end is under half a second away: the head start is set and the swap watched for
   let kicked = false;   // the head start's moment has come
@@ -383,16 +395,11 @@
           }
         }
         if (c === on) {
-          // `duration` is the end of the longest track: a sound that runs on past the last frame
-          // would hold that frame at every loop point. So every frame on screen says when the one
-          // after it is due (its time plus the step from the frame before; s.prev is undefined or
-          // later than this one when there is no frame before), and once the file has played to its
-          // end, the latest of those is where the picture ends.
-          const sha = c.item.sha256;
-          if (m.mediaTime > s.prev) tails[sha] = Math.max(tails[sha] || 0, 2 * m.mediaTime - s.prev);
+          // The cue learns where the picture ends as it plays; the file keeps that at the loop point
+          // of a play-through that reached its end (loopPoint), so only a whole one ever sets the end.
+          c.tail = tailAfter(c.tail, c.seconds, m.mediaTime, s.prev);
           s.prev = m.mediaTime;
-          const end = Math.min(v.duration, c.seconds ? s.first + c.seconds : Infinity, whole.has(sha) ? tails[sha] : Infinity);
-          const left = (end - m.mediaTime) * 1000; // ms from this frame's coming up to the end
+          const left = (endOf(v.duration, s.first, c.seconds, tails[c.item.sha256]) - m.mediaTime) * 1000; // ms from this frame's coming up to the end
           if (left <= 500) aim(now + left);
         }
       });
@@ -503,7 +510,11 @@
   // ready the swap waits until it is, and what is on screen stays up meanwhile: nothing goes black at
   // a loop point.
   function loopPoint(cutting) {
-    if (on && !cutting) whole.add(on.item.sha256);
+    if (on && !cutting) {
+      const sha = on.item.sha256;
+      whole.add(sha);
+      if (on.tail) tails[sha] = Math.max(tails[sha] || 0, on.tail);
+    }
     if (up && up.ready) return swap();
     if (late) return;
     late = true;
