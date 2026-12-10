@@ -80,6 +80,24 @@
   // play-through with a cut-off (`seconds`) teaches nothing: it stops before the picture ends.
   const tailAfter = (tail, seconds, time, prev) => (!seconds && time > prev ? Math.max(tail || 0, 2 * time - prev) : tail);
 
+  // Whether a file's first bytes are those of the kind its name says, for the eleven kinds an upload
+  // may be (src/uploads.js). The browser picks a decoder by the bytes, not by the name: a picture
+  // named .jpg that is an AVIF inside would reach a decoder its name never asked for. This stops
+  // that, not a crafted file of the kind its name says (an AV1 track in an MP4 passes).
+  const SIGNATURES = [
+    [/\.jpe?g$/, /^\xFF\xD8\xFF/],
+    [/\.png$/, /^\x89PNG/],
+    [/\.gif$/, /^GIF8/],
+    [/\.webp$/, /^RIFF[\s\S]{4}WEBP/],
+    [/\.bmp$/, /^BM/],
+    [/\.(mp4|mov|m4v)$/, /^[\s\S]{4}ftyp/],
+    [/\.(mkv|webm)$/, /^\x1A\x45\xDF\xA3/],
+  ];
+  function looksLike(filename, bytes) {
+    const name = String(filename).toLowerCase(), head = String.fromCharCode.apply(null, bytes.slice(0, 12));
+    return SIGNATURES.some(([ext, sig]) => ext.test(name) && sig.test(head));
+  }
+
   // The index of the item that follows index `from`, going round, or -1 when none can be played.
   function nextIndex(list, from, playable) {
     for (let k = 1; k <= list.length; k++) {
@@ -147,7 +165,7 @@
   }
 
   if (typeof document === 'undefined') { // the tests: no page to run
-    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, endOf, tailAfter, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, endOf, tailAfter, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
     return;
   }
 
@@ -242,8 +260,13 @@
 
   const pieces = (item) => store('readonly', (s) => ranges(item.size_bytes).map((r, i) => s.get(item.sha256 + ':' + i)));
   // An address a <video> or an <img> plays a stored file from: a Blob of its pieces, which the
-  // browser reads off the disk as they are played. A file is never in memory whole.
-  const source = (item) => pieces(item).then((list) => URL.createObjectURL(new Blob(list, { type: list[0].type })));
+  // browser reads off the disk as they are played. A file is never in memory whole. None is made for
+  // a file whose first bytes are not those of the kind its name says: it cannot play. Checked here,
+  // at every play, so a file stored before the check came in is held to it too.
+  const source = (item) => pieces(item).then(async (list) => {
+    if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, 12).arrayBuffer()))) throw new Error('not the kind its name says');
+    return URL.createObjectURL(new Blob(list, { type: list[0].type }));
+  });
 
   // ---- the device API --------------------------------------------------------------------------------
 

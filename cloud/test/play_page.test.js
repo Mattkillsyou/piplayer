@@ -174,6 +174,39 @@ describe("play.js: where a video's picture ends", () => {
   });
 });
 
+describe("play.js: a stored file's first bytes", () => {
+  const bytes = (...parts) => new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...p].map((c) => c.charCodeAt(0)) : [p])).concat(Array(16).fill(0)));
+  const JPEG = bytes(0xff, 0xd8, 0xff, 0xe0), PNG = bytes(0x89, "PNG\r\n", 0x1a, "\n"), GIF = bytes("GIF89a"), WEBP = bytes("RIFF", 1, 2, 3, 4, "WEBPVP8 ");
+  const BMP = bytes("BM"), MP4 = bytes(0, 0, 0, 0x20, "ftypisom"), MOV = bytes(0, 0, 0, 0x14, "ftypqt  "), MKV = bytes(0x1a, 0x45, 0xdf, 0xa3);
+  const AVIF = bytes(0, 0, 0, 0x1c, "ftypavif");
+
+  it("are those of the kind its name says, for each of the eleven kinds an upload may be (src/uploads.js)", () => {
+    for (const [name, b] of [["a.jpg", JPEG], ["a.JPEG", JPEG], ["a.png", PNG], ["a.gif", GIF], ["a.webp", WEBP], ["a.bmp", BMP],
+      ["a.mp4", MP4], ["a.MOV", MOV], ["a.m4v", MP4], ["a.mkv", MKV], ["a.webm", MKV]]) expect(play.looksLike(name, b), name).toBe(true);
+  });
+
+  it("of another kind, of no kind or too few cannot play: an AVIF named .jpg or .png included", () => {
+    expect(play.looksLike("poster.jpg", AVIF)).toBe(false);
+    expect(play.looksLike("sign.png", AVIF)).toBe(false);
+    expect(play.looksLike("a.jpg", PNG)).toBe(false);
+    expect(play.looksLike("a.png", JPEG)).toBe(false);
+    expect(play.looksLike("a.webp", bytes("RIFF", 1, 2, 3, 4, "AVI "))).toBe(false);
+    expect(play.looksLike("a.bmp", GIF)).toBe(false);
+    expect(play.looksLike("a.mp4", MKV)).toBe(false);
+    expect(play.looksLike("a.webm", MP4)).toBe(false);
+    expect(play.looksLike("a.gif", bytes("GIF7"))).toBe(false);
+    expect(play.looksLike("a.txt", JPEG)).toBe(false);
+    expect(play.looksLike("jpg", JPEG)).toBe(false);
+    expect(play.looksLike("a.jpg", new Uint8Array([0xff, 0xd8]))).toBe(false);
+    expect(play.looksLike("a.jpg", new Uint8Array(0))).toBe(false);
+  });
+
+  it("is a check of the kind, not of what is inside: AV1 in an MP4 box passes", () => {
+    expect(play.looksLike("clip.mp4", bytes(0, 0, 0, 0x20, "ftypav01"))).toBe(true);
+    expect(play.looksLike("clip.mp4", AVIF)).toBe(true);
+  });
+});
+
 describe("play.js: the item after this one", () => {
   const all = () => true;
   it("goes round in array order, for ever", () => {
@@ -619,6 +652,8 @@ describe("the page's files as the server sends them", () => {
       "if (document.hidden || (c.s && !c.s.v.readyState)) waitFor(c); else cue(c.item, c.index);",
       // a screenshot due in the half second before a swap is put off by 600 ms, once
       "if (armed && !putOff) {",
+      // no stored file reaches a decoder unless its first bytes are of the kind its name says
+      "if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, 12).arrayBuffer()))) throw new Error('not the kind its name says');",
     ]) expect(js).toContain(rule);
   });
 
