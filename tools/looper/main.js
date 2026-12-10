@@ -36,6 +36,7 @@ app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 app.commandLine.appendSwitch('blink-settings', 'DOMPasteAllowed=false');
 
 let win; // the kiosk window
+let going = ''; // the address the kiosk window was last sent to (did-start-navigation)
 let panel; // the Esc panel while it is open
 let retry; // the timer of the next try while the page will not load
 let settings = {}; // looper.json: { display: { id, bounds }, loginSet }
@@ -226,6 +227,9 @@ function open() {
   // left for another (-3: a person went on to another page, or the app loads the page again) has not failed.
   win.webContents.on('did-fail-load', (e, code, description, url, isMainFrame) => { if (isMainFrame && code !== -3) retryLater(); });
   win.webContents.on('render-process-gone', load);
+  // getURL() names the page on screen, which stays until the next one is shown: the watchdog in start() needs the
+  // one being loaded
+  win.webContents.on('did-start-navigation', (e, url, inPlace, isMainFrame) => { if (isMainFrame && !inPlace) going = url; });
   load();
 }
 
@@ -246,7 +250,8 @@ function start() {
   // Only the player page: the console's pages wait on a person in confirm() and alert(), which looks the same.
   // A load of the player page is watched too: one the site took and never answers ends in no error, and a page
   // that hangs before its load event takes no new load, so after four rounds its process ends and it starts over.
-  // A console page may wait that long on a slow picture: it is left alone.
+  // That holds whatever is on screen meanwhile (an error page, a console page whose process died). A console page
+  // being loaded may wait that long on a slow picture: it is left alone.
   let unanswered = 0;
   let loading = 0; // rounds in a row spent loading
   const answered = () => { unanswered = 0; };
@@ -254,7 +259,7 @@ function start() {
     const contents = win.webContents; // of the window there is now
     if (contents.isLoadingMainFrame()) {
       unanswered = 0;
-      if (![HOME.href, ''].includes(contents.getURL())) loading = 0; // '': no page yet
+      if (going !== HOME.href && contents.getURL() !== '') loading = 0; // '': nothing on screen yet
       else if (++loading === 4) {
         loading = 0;
         contents.forcefullyCrashRenderer();
