@@ -342,11 +342,14 @@
     const cueOf = () => (up && up.s === s ? up : on && on.s === s ? on : null);
     // An error counts against a cue only while the element holds that cue's file: one that comes in
     // while a new file is being read for the element belongs to what it held before. Either way the
-    // element holds nothing worth going back to.
+    // element holds nothing worth going back to. The element on screen can break after its file was
+    // counted: a crash of the graphics process near a loop point breaks both elements, and in a
+    // playlist of one clip the one underneath may tell first, so its fresh copy is cued already.
+    // Then the screen goes to that copy, or it would hold the broken element's last frame for good.
     v.addEventListener('error', () => {
       const c = s.sha && cueOf();
       s.sha = null;
-      if (c) spoiled(c);
+      if (c) spoiled(c); else if (on && on.s === s) cut();
     });
     // A media key, the system's media controls or the browser's can pause the video on screen: it
     // goes on at once. The page's own pauses all come once `on` has moved on, and a video that ran

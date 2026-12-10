@@ -543,6 +543,8 @@ describe("the page's files as the server sends them", () => {
       "if (gone(got.status, got.body))",
       "const then = await obey(cmd.command, answer)",
       "const end = pieceEnd(",
+      // the element on screen that breaks after the copy underneath (the same file) told first goes to the fresh copy
+      "if (c) spoiled(c); else if (on && on.s === s) cut();",
     ]) expect(js).toContain(rule);
   });
 
