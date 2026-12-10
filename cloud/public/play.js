@@ -107,14 +107,30 @@
   // 'GIF8ftypavif', an AVIF to the browser. This stops that, not a crafted file of the class its name
   // says (an AV1 track in an MP4 passes).
   const PICTURE = /^(\xFF\xD8\xFF|\x89PNG\r\n\x1A\n|GIF8[79]a|RIFF[\s\S]{4}WEBPVP|BM)/;
-  // ISO BMFF or QuickTime (a box type at byte 4: ftyp, or an atom an old QuickTime file starts with),
-  // or Matroska and WebM. Not a RIFF file whose size bytes spell a box type, a WAV to the browser,
-  // nor an ftyp box of a picture's brand, behind which an MP3 is an MP3 to the browser: a video's
-  // name would reach a sound demuxer no upload's name can.
-  const VIDEO = /^(?!RIFF|RIFX|RF64|[\s\S]{4}ftyp(?:jp2 |jpx |jxl ))([\s\S]{4}(ftyp|moov|mdat|free|skip|wide)|\x1A\x45\xDF\xA3)/;
+  // A video's name: the browser's FFmpeg opens a file with the demuxer that wins on its first PROBE
+  // bytes, and that must be mov (ISO BMFF, QuickTime) or matroska (Matroska, WebM), never one for
+  // sound (wav, mp3, aac, flac), which no upload's name can reach. Mov wins there with 95 or more for
+  // a first box whose type it reads at byte 4: ftyp, or an atom an old QuickTime file starts with
+  // (moov, mdat, free, wide), against 51 at most for a sound demuxer when no WAV's RIFF, RIFX, RF64 or
+  // BW64 starts the file. So not 'skip', which mov scores 50; not a size under 8 (for a 64-bit one,
+  // under 16 or of 2^63 and more, below 0 to it), with which it reads no box type; not ftyp of brand
+  // jp2, jpx or jxl, nor hdlr....mhlrMPEG (an MPEG-PS in a MOV) in those bytes, for which it scores 5.
+  // Each of those let an MP3, an ADTS or a WAV play under a video's name, sound and no picture
+  // (Chrome 158, Electron 26 and 45).
+  const PROBE = 2048;
+  const BOX = /^(?!RIFF|RIFX|RF64|BW64|\x00{3}[\x02-\x07]|\x00{3}\x01[\s\S]{4}(?:[\x80-\xFF]|\x00{7}[\x00-\x0F])|[\s\S]{4}ftyp(?:jp2 |jpx |jxl )|[\s\S]*hdlr[\s\S]{4}mhlrMPEG)[\s\S]{4}(?:ftyp|moov|mdat|free|wide)[\s\S]{8}/;
+  // Matroska wins there when its header is whole in those bytes: the header's length is an EBML
+  // number at byte 4, whose first byte's leading zero bits say how many more bytes it has.
+  function matroska(head) {
+    const n = Math.clz32(head.charCodeAt(4)) - 23; // 9: no number
+    let length = head.charCodeAt(4) & (0xFF >> n);
+    for (let i = 5; i < 4 + n; i++) length = length * 256 + head.charCodeAt(i);
+    return n <= 8 && 4 + n + length <= head.length;
+  }
   function looksLike(filename, bytes) {
-    const name = String(filename).toLowerCase(), head = String.fromCharCode.apply(null, bytes.slice(0, 14));
-    return /\.(jpe?g|png|gif|webp|bmp)$/.test(name) ? PICTURE.test(head) : /\.(mp4|mov|m4v|mkv|webm)$/.test(name) && VIDEO.test(head);
+    const name = String(filename).toLowerCase(), head = String.fromCharCode.apply(null, bytes.slice(0, PROBE));
+    if (/\.(jpe?g|png|gif|webp|bmp)$/.test(name)) return PICTURE.test(head);
+    return /\.(mp4|mov|m4v|mkv|webm)$/.test(name) && (/^\x1A\x45\xDF\xA3/.test(head) ? matroska(head) : BOX.test(head));
   }
 
   // The index of the item that follows index `from`, going round, or -1 when none can be played.
@@ -285,7 +301,7 @@
   // the checks came in is held to them too.
   const source = (item) => pieces(item).then(async (list) => {
     if (tooBig(item)) throw new Error('too big a picture');
-    if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, 14).arrayBuffer()))) throw new Error('not the class its name says');
+    if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, PROBE).arrayBuffer()))) throw new Error('not the class its name says');
     return URL.createObjectURL(new Blob(list, { type: list[0].type }));
   });
 

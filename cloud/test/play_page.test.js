@@ -202,9 +202,13 @@ describe("play.js: where a video's picture ends", () => {
 describe("play.js: a stored file's first bytes", () => {
   const bytes = (...parts) => new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...p].map((c) => c.charCodeAt(0)) : [p])).concat(Array(16).fill(0)));
   const JPEG = bytes(0xff, 0xd8, 0xff, 0xe0), PNG = bytes(0x89, "PNG\r\n", 0x1a, "\n"), GIF = bytes("GIF89a"), GIF87 = bytes("GIF87a"), WEBP = bytes("RIFF", 1, 2, 3, 4, "WEBPVP8 ");
-  const BMP = bytes("BM"), MP4 = bytes(0, 0, 0, 0x20, "ftypisom"), MOV = bytes(0, 0, 0, 0x14, "ftypqt  "), MKV = bytes(0x1a, 0x45, 0xdf, 0xa3);
+  const BMP = bytes("BM"), MP4 = bytes(0, 0, 0, 0x20, "ftypisom"), MOV = bytes(0, 0, 0, 0x14, "ftypqt  ");
+  // the EBML headers of a WebM (its length in one byte, as FFmpeg and Chrome write it) and of a Matroska file (in eight, as mkvmerge does)
+  const EBML = [0x42, 0x86, 0x81, 1, 0x42, 0xf7, 0x81, 1, 0x42, 0xf2, 0x81, 4, 0x42, 0xf3, 0x81, 8, 0x42, 0x82];
+  const WEBM = bytes(0x1a, 0x45, 0xdf, 0xa3, 0x9f, ...EBML, 0x84, "webm", 0x42, 0x87, 0x81, 4, 0x42, 0x85, 0x81, 2);
+  const MKV = bytes(0x1a, 0x45, 0xdf, 0xa3, 1, 0, 0, 0, 0, 0, 0, 0x23, ...EBML, 0x88, "matroska", 0x42, 0x87, 0x81, 4, 0x42, 0x85, 0x81, 2);
   // an old QuickTime file has no ftyp: it starts with one of these atoms
-  const OLD = ["moov", "mdat", "free", "skip", "wide"].map((atom) => bytes(0, 0, 0, 8, atom));
+  const OLD = ["moov", "mdat", "free", "wide"].map((atom) => bytes(0, 0, 0, 8, atom));
   const AVIF = bytes(0, 0, 0, 0x1c, "ftypavif"), HEIC = bytes(0, 0, 0, 0x18, "ftypheic");
   const PICTURES = ["a.jpg", "a.JPEG", "a.png", "a.gif", "a.webp", "a.bmp"], VIDEOS = ["a.mp4", "a.MOV", "a.m4v", "a.mkv", "a.webm"];
 
@@ -213,11 +217,13 @@ describe("play.js: a stored file's first bytes", () => {
   });
 
   it("a video's name takes any video container: ISO BMFF or QuickTime by the box type at byte 4, an old QuickTime file's first atom, Matroska and WebM", () => {
-    for (const name of VIDEOS) for (const b of [MP4, MOV, MKV, ...OLD]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 8)}`).toBe(true);
+    for (const name of VIDEOS) for (const b of [MP4, MOV, WEBM, MKV, ...OLD]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 8)}`).toBe(true);
+    expect(play.looksLike("a.mov", bytes(0, 0, 0, 0, "mdat"))).toBe(true); // a box of size 0 runs to the end of the file
+    expect(play.looksLike("a.mov", bytes(0, 0, 0, 1, "mdat", 0, 0, 0, 1, 0, 0, 0, 0))).toBe(true); // a 64-bit size: an mdat of 4 GiB first, as old QuickTime writes it
   });
 
   it("bytes of the other class, of no kind or too few cannot play: an AVIF or a HEIC named .jpg or .png included", () => {
-    for (const name of PICTURES) for (const b of [AVIF, HEIC, MP4, MOV, MKV, ...OLD]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 8)}`).toBe(false);
+    for (const name of PICTURES) for (const b of [AVIF, HEIC, MP4, MOV, WEBM, MKV, ...OLD]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 8)}`).toBe(false);
     for (const name of VIDEOS) for (const b of [JPEG, PNG, GIF, WEBP, BMP]) expect(play.looksLike(name, b), `${name} ${b.slice(0, 4)}`).toBe(false);
     expect(play.looksLike("poster.jpg", AVIF)).toBe(false);
     expect(play.looksLike("a.webp", bytes("RIFF", 1, 2, 3, 4, "AVI "))).toBe(false);
@@ -240,14 +246,46 @@ describe("play.js: a stored file's first bytes", () => {
     expect(play.looksLike("a.webp", new Uint8Array([..."RIFF\x01\x02\x03\x04WEBPV"].map((c) => c.charCodeAt(0))))).toBe(false);
   });
 
-  it("a RIFF file is no video, whatever box type its size bytes spell, nor an ISO file of a picture's brand", () => {
+  it("a WAV (RIFF, RIFX, RF64, BW64) is no video, whatever box type its size bytes spell, nor an ftyp box of brand jp2, jpx or jxl", () => {
     // 'RIFF', a size whose bytes read free, wide or skip, 'WAVE': Chrome opens it with its WAV demuxer and plays the sound
-    for (const name of VIDEOS) for (const riff of ["RIFF", "RIFX", "RF64"]) for (const atom of ["free", "wide", "skip", "moov", "mdat", "ftyp"]) {
-      expect(play.looksLike(name, bytes(riff, atom, "WAVE")), `${name} ${riff} ${atom}`).toBe(false);
+    for (const name of VIDEOS) for (const riff of ["RIFF", "RIFX", "RF64", "BW64"]) for (const atom of ["free", "wide", "skip", "moov", "mdat", "ftyp"]) {
+      expect(play.looksLike(name, bytes(riff, atom, "WAVE", "ds64")), `${name} ${riff} ${atom}`).toBe(false);
     }
-    // an MP3 behind an ftyp box of brand 'jp2 ': the MP3 demuxer outscores mov's
+    // FFmpeg's probe scores mov 5 for those three brands, so an MP3 behind such a box is opened as an MP3
     for (const brand of ["jp2 ", "jpx ", "jxl "]) expect(play.looksLike("a.mp4", bytes(0, 0, 0, 0x14, "ftyp", brand)), brand).toBe(false);
     expect(play.looksLike("a.mp4", bytes(0, 0, 0, 0x14, "ftypmjp2"))).toBe(true); // a brand is refused only whole
+  });
+
+  it("is a box mov wins FFmpeg's first probe with, on the first 2048 bytes: no skip, no size it cannot read, no MPEG-PS in a MOV there", () => {
+    // Each of these opened as an MP3 or an ADTS under a video's name in Chrome 158, Electron 26 and 45 (sound, no picture).
+    // 'skip' first: mov scores it 50, an MP3 or ADTS run from the start 51 (an MP3 after leading zeros too)
+    for (const b of [bytes(0, 0, 0, 8, "skip"), bytes(0xff, 0xf1, 0x50, 0x80, "skip"), bytes(0xff, 0xfb, 0x18, 0xc4, "skip"), bytes(0, 0, 0xff, 0xfb, "skip")]) {
+      expect(play.looksLike("a.mp4", b), `${b.slice(0, 8)}`).toBe(false);
+    }
+    // a size under 8, or a 64-bit size under 16: mov skips four bytes and reads no box type at all
+    for (const n of [2, 3, 4, 5, 6, 7]) expect(play.looksLike("a.mp4", bytes(0, 0, 0, n, "free", "XXXX")), `size ${n}`).toBe(false);
+    for (const big of [0, 8, 15]) expect(play.looksLike("a.mov", bytes(0, 0, 0, 1, "free", 0, 0, 0, 0, 0, 0, 0, big)), `64-bit size ${big}`).toBe(false);
+    for (const top of [0x80, 0xff]) expect(play.looksLike("a.mp4", bytes(0, 0, 0, 1, "mdat", top, 0, 0, 0, 0, 0, 0, 0)), `64-bit size ${top}..`).toBe(false); // 2^63 or more: below 0 to mov
+    expect(play.looksLike("a.mov", new Uint8Array([0, 0, 0, 8, ..."free\0\0\0\0"].map((c) => (typeof c === "string" ? c.charCodeAt(0) : c))))).toBe(false); // under 16 bytes
+    // hdlr....mhlrMPEG (an MPEG-PS packed in a MOV): mov scores 5 when it is in the bytes its first probe reads, and not after them
+    const mpegps = (at) => {
+      const b = new Uint8Array(4096);
+      b.set([0, 0, 0x10, 0, ..."moov"].map((c) => (typeof c === "string" ? c.charCodeAt(0) : c)));
+      b.set([..."hdlr\0\0\0\0mhlrMPEG"].map((c) => c.charCodeAt(0)), at);
+      return b;
+    };
+    expect(play.looksLike("a.mov", mpegps(8))).toBe(false);
+    expect(play.looksLike("a.mov", mpegps(1000))).toBe(false);
+    expect(play.looksLike("a.mov", mpegps(2048))).toBe(true);
+  });
+
+  it("is a Matroska or WebM header that matroska wins FFmpeg's first probe with: whole within the first 2048 bytes", () => {
+    const head = (length, size = 6 + length) => { const b = new Uint8Array(size); b.set([0x1a, 0x45, 0xdf, 0xa3, 0x40 | (length >> 8), length & 0xff]); return b; };
+    expect(play.looksLike("a.webm", head(2042))).toBe(true); // ends at byte 2048
+    expect(play.looksLike("a.webm", head(2043))).toBe(false); // ends at 2049: matroska scores 0 there, and an ADTS run in those bytes wins
+    expect(play.looksLike("a.mkv", head(100, 40))).toBe(false); // a header longer than the file
+    expect(play.looksLike("a.mkv", bytes(0x1a, 0x45, 0xdf, 0xa3, 0, 0x11, 0x22, 0x33))).toBe(false); // no length at all
+    expect(play.looksLike("a.webm", bytes(0x1a, 0x45, 0xdf, 0xa3, 1, 0, 0, 0, 0x10, 0, 0, 0, 0x42, 0x82, 0x84, "webm"))).toBe(false); // 256 MiB
   });
 
   it("is a check of the class, not of what is inside: AV1 in an MP4 box passes", () => {
@@ -717,8 +755,9 @@ describe("the page's files as the server sends them", () => {
       "if (tooBig(item)) throw new Error('too big a picture');",
       // a screenshot due in the half second before a swap is put off by 600 ms, once
       "if (armed && !putOff) {",
-      // no stored file reaches a decoder unless its first bytes are of the class its name says; 14 bytes, the WebP signature's length
-      "if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, 14).arrayBuffer()))) throw new Error('not the class its name says');",
+      // no stored file reaches a decoder unless its first bytes are of the class its name says: as many as FFmpeg's first probe reads
+      "if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, PROBE).arrayBuffer()))) throw new Error('not the class its name says');",
+      "const PROBE = 2048;",
     ]) expect(js).toContain(rule);
   });
 
