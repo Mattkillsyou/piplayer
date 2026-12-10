@@ -74,11 +74,13 @@
   // longest track: a sound that runs on past the last frame would hold that frame at every loop point.
   const endOf = (duration, first, seconds, tail) => Math.min(duration, seconds ? first + seconds : Infinity, tail || Infinity);
 
-  // What a play-through has taught of where its picture ends, after a frame at `time` that came
-  // after a frame at `prev`: the time of the frame due after it (its time plus the step between
-  // them), the latest of those. `prev` is undefined, or later, when there is no frame before. A
-  // play-through with a cut-off (`seconds`) teaches nothing: it stops before the picture ends.
-  const tailAfter = (tail, seconds, time, prev) => (!seconds && time > prev ? Math.max(tail || 0, 2 * time - prev) : tail);
+  // What a play-through has shown of where its picture ends, after a frame at `time` (`seen`: what it
+  // had shown before, or nothing): the latest frame's time and the shortest step between two frames
+  // in a row, which is one frame's length. A gap (the page hidden for a while, a busy moment) only
+  // makes a step longer, so it never moves the end: one step after the latest frame, `last + step`,
+  // Infinity until two frames have come.
+  const seenAfter = (seen, time) => (!seen ? { last: time, step: Infinity }
+    : time > seen.last ? { last: time, step: Math.min(seen.step, time - seen.last) } : seen);
 
   // Whether a file's first bytes are of the class its name says, for the eleven kinds an upload may
   // be (src/uploads.js): a picture's name needs the bytes of one of the five picture kinds, a video's
@@ -164,7 +166,7 @@
   }
 
   if (typeof document === 'undefined') { // the tests: no page to run
-    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, endOf, tailAfter, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
+    globalThis.looperPlay = { PIECE, ranges, hashOf, nextFile, missing, verdict, stale, showing, endOf, seenAfter, looksLike, nextIndex, syncError, syncQuery, pieceEnd, gone, obey };
     return;
   }
 
@@ -356,7 +358,7 @@
   let sound = !!looper; // a browser is silent until the Start click
   let lag = 0;          // ms from an animation frame's timestamp to the display, by the latest frame presented
   let starts = {};      // sha256 -> the head starts that file's last five starts would have needed, ms
-  const tails = {};     // sha256 -> where its picture ends, as the frames of its play-throughs to the end showed it (media seconds)
+  const tails = {};     // tailKey -> where its picture ends, as the frames of its play-throughs to the end showed it (media seconds)
   let due = 0;          // when what is on screen ends, on the clock of animation frame timestamps
   let armed = false;    // that end is under half a second away: the head start is set and the swap watched for
   let kicked = false;   // the head start's moment has come
@@ -366,6 +368,8 @@
   // Kept within what a head start can be: the end is known half a second ahead, and a video that
   // comes up ahead when started at the swap itself needs less than none (it starts a little after).
   const learn = (sha, ms) => { starts[sha] = (starts[sha] || []).concat(Math.max(-100, Math.min(500, ms))).slice(-5); };
+  // A file and its cut-off: a play-through cut before its picture ends shows an end of its own.
+  const tailKey = (c) => c.item.sha256 + ':' + (c.seconds || '');
   function leadOf(c) {
     if (!c || c.picture) return 0;
     const all = starts[c.item.sha256];
@@ -380,6 +384,9 @@
     if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);
   };
   document.addEventListener('visibilitychange', goOn);
+  // A hidden page plays on but shows no frames, so what a play-through on screen across a change of
+  // visibility showed of its end is not where its picture ends: loopPoint leaves it out.
+  document.addEventListener('visibilitychange', () => { if (on) on.unseen = true; });
 
   slots.forEach((s) => {
     const v = s.v;
@@ -425,10 +432,9 @@
         }
         if (c === on) {
           // The cue learns where the picture ends as it plays; the file keeps that at the loop point
-          // of a play-through that reached its end (loopPoint), so only a whole one ever sets the end.
-          c.tail = tailAfter(c.tail, c.seconds, m.mediaTime, s.prev);
-          s.prev = m.mediaTime;
-          const left = (endOf(v.duration, s.first, c.seconds, tails[c.item.sha256]) - m.mediaTime) * 1000; // ms from this frame's coming up to the end
+          // of a play-through that reached its end in sight (loopPoint), so only a whole one ever sets the end.
+          c.seen = seenAfter(c.seen, m.mediaTime);
+          const left = (endOf(v.duration, s.first, c.seconds, tails[tailKey(c)]) - m.mediaTime) * 1000; // ms from this frame's coming up to the end
           if (left <= 500) aim(now + left);
         }
       });
@@ -540,9 +546,9 @@
   // a loop point.
   function loopPoint(cutting) {
     if (on && !cutting) {
-      const sha = on.item.sha256;
-      whole.add(sha);
-      if (on.tail) tails[sha] = Math.max(tails[sha] || 0, on.tail);
+      const end = on.seen && !on.unseen ? on.seen.last + on.seen.step : Infinity;
+      whole.add(on.item.sha256);
+      if (end < Infinity) tails[tailKey(on)] = Math.max(tails[tailKey(on)] || 0, end);
     }
     if (up && up.ready) return swap();
     if (late) return;

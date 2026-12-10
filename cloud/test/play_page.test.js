@@ -159,19 +159,22 @@ describe("play.js: where a video's picture ends", () => {
     expect(play.endOf(3, 0, 5, 2.9)).toBe(2.9);
   });
 
-  it("a play-through learns the time of the frame due after its latest, and one with a cut-off learns nothing", () => {
-    const step = 1 / 30;
-    let tail;
-    for (let n = 0; n < 60; n++) tail = play.tailAfter(tail, null, n * step, n ? (n - 1) * step : undefined);
-    expect(tail).toBeCloseTo(2, 9); // 60 frames at 30 fps: the picture ends at 2 s, whatever the sound does
-    expect(play.tailAfter(2, null, 0.5, 0.4666)).toBe(2); // the latest end stays
-    expect(play.tailAfter(undefined, null, 0, undefined)).toBeUndefined(); // the first frame has no step
-    expect(play.tailAfter(2, null, 0, 1.9666)).toBe(2); // nor has the first frame after a rewind
-    // a clip cut at 1.5 s, then shown whole (a playlist change or the cut removed): the cut taught nothing
-    let cut;
-    for (let n = 0; n < 46; n++) cut = play.tailAfter(cut, 1.5, n * step, n ? (n - 1) * step : undefined);
-    expect(cut).toBeUndefined();
-    expect(play.endOf(3, 0, null, cut)).toBe(3);
+  it("a play-through shows it one frame after its latest frame, a frame being the shortest step between two in a row", () => {
+    const step = 1 / 30, end = (seen) => seen.last + seen.step;
+    const frames = (shown) => { let seen; for (let n = 0; n < 60; n++) if (shown(n)) seen = play.seenAfter(seen, n * step); return seen; };
+    const whole = frames(() => true);
+    expect(end(whole)).toBeCloseTo(2, 9); // 60 frames at 30 fps: the picture ends at 2 s, whatever the sound does
+    expect(play.seenAfter(whole, 0.5)).toBe(whole); // an earlier frame (a rewind) changes nothing
+    expect(play.seenAfter(whole, whole.last)).toBe(whole);
+    expect(end(play.seenAfter(undefined, 0))).toBe(Infinity); // one frame: no step, no end yet
+    // A gap in the frames moves nothing: the page hidden from frame 24 to 44, or busy just before the
+    // end. Taken as one frame's length, the step over the gap put the end at 2.23 s and at 2.37 s.
+    expect(end(frames((n) => n < 24 || n > 44))).toBeCloseTo(2, 9);
+    expect(end(frames((n) => n < 48 || n === 59))).toBeCloseTo(2, 9);
+    // a clip of 10 frames a second learns too
+    let slow;
+    for (let n = 0; n < 20; n++) slow = play.seenAfter(slow, n / 10);
+    expect(end(slow)).toBeCloseTo(2, 9);
   });
 });
 
@@ -639,10 +642,13 @@ describe("the page's files as the server sends them", () => {
       "const end = pieceEnd(got.status, got.blob ? got.blob.size : 0, b - a + 1);\n      if (end !== 'store') return end;",
       // the element on screen that breaks after the copy underneath (the same file) told first goes to the fresh copy
       "if (c) spoiled(c); else if (on && on.s === s) cut();",
-      // the end a cue learns is the file's only once that play-through reaches its end (not at a cut)
-      "c.tail = tailAfter(c.tail, c.seconds, m.mediaTime, s.prev);",
-      "const left = (endOf(v.duration, s.first, c.seconds, tails[c.item.sha256]) - m.mediaTime) * 1000;",
-      "if (on && !cutting) {\n      const sha = on.item.sha256;\n      whole.add(sha);\n      if (on.tail) tails[sha] = Math.max(tails[sha] || 0, on.tail);\n    }",
+      // the end a cue learns is its file's and cut-off's only once that play-through reaches its end in sight (not at a cut)
+      "c.seen = seenAfter(c.seen, m.mediaTime);",
+      "const left = (endOf(v.duration, s.first, c.seconds, tails[tailKey(c)]) - m.mediaTime) * 1000;",
+      "const tailKey = (c) => c.item.sha256 + ':' + (c.seconds || '');",
+      "document.addEventListener('visibilitychange', () => { if (on) on.unseen = true; });",
+      "const end = on.seen && !on.unseen ? on.seen.last + on.seen.step : Infinity;",
+      "if (end < Infinity) tails[tailKey(on)] = Math.max(tails[tailKey(on)] || 0, end);",
       // a pause from outside: the video on screen goes on at once, or when the page is shown again
       "if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);",
       "v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });",
