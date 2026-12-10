@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Build tools/looper/dist/Projection5000-Looper-mac-arm64.dmg or -intel.dmg, after the CPU this runs on (the
 # macOS twin of build.ps1): the app packaged with @electron/packager, ad hoc signed, smoke-tested, then the DMG.
-# Usage (from any directory):  bash tools/looper/build_mac.sh
+# Usage (from any directory):  bash tools/looper/build_mac.sh        the build for this CPU
+#                              bash tools/looper/build_mac.sh old    on an Intel Mac: -mac-intel-old.dmg
 # Apple Silicon gets Electron 45.6.1. Intel gets 26.6.10, for the old Macs (macOS 10.13) that no newer Electron
-# runs on. The packager downloads that Electron itself and checks it against Electron's published sha256.
+# runs on. "old" is the same app once more with Electron 19.1.9, the last that runs on macOS 10.11 and 10.12.
+# The packager downloads that Electron itself and checks it against Electron's published sha256.
 # The app is not notarized: the downloads page (/looper) gives the first-open steps.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 name="Projection5000 Looper"
-case "$(uname -m)" in
-    arm64) arch=arm64; cpu=arm64; electron=45.6.1 ;;
-    *) arch=intel; cpu=x64; electron=26.6.10 ;;
+case "${1:-}:$(uname -m)" in
+    :arm64) arch=arm64; cpu=arm64; electron=45.6.1 ;;
+    old:arm64) echo "the old build is for Intel Macs: run it on one" >&2; exit 1 ;;
+    old:*) arch=intel-old; cpu=x64; electron=19.1.9 ;;
+    :*) arch=intel; cpu=x64; electron=26.6.10 ;;
+    *) echo "usage: build_mac.sh [old]" >&2; exit 1 ;;
 esac
 app="dist/$name-darwin-$cpu/$name.app"
 dmg="dist/Projection5000-Looper-mac-$arch.dmg"
