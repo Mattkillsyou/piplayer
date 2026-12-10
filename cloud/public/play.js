@@ -68,13 +68,14 @@
     return { picture: false, seconds: eff };
   }
 
-  // A picture over 100 MiB cannot play. While the header of a WebP does not parse, Chromium copies
-  // all it has of the file again for every part that comes in, on the page's one thread: a crafted
-  // WebP of 600 MB held that thread for 32 s and one of 1.38 GB for minutes, and so does a valid one
-  // whose frame comes after a long chunk. One of 100 MiB errors in 1 to 1.5 s (Chrome 158, Electron
-  // 26 and 45). The bytes pick the decoder, not the name, so this holds for every picture, a GIF too.
-  const PICTURE_MAX = 104857600;
-  const tooBig = (item) => showing(item).picture && item.size_bytes > PICTURE_MAX;
+  // A WebP over 32 MiB cannot play. While the header of a WebP does not parse, Chromium copies all
+  // it has of the file again for every part that comes in, on the page's one thread: a crafted WebP
+  // of 600 MB held that thread for 32 s, one of 100 MiB for 1.2 s and for 2.6 s on a thread four
+  // times slower, one of 32 MiB under 60 ms there (Chrome 158, Electron 26 and 45); a valid one whose
+  // frame comes after a long chunk does the same. The bytes pick the decoder, not the name, so the
+  // first bytes say what is a WebP. A GIF, PNG, JPEG or BMP of any size can play.
+  const WEBP_MAX = 33554432;
+  const tooBig = (item, bytes) => item.size_bytes > WEBP_MAX && /^RIFF[\s\S]{4}WEBP/.test(String.fromCharCode.apply(null, bytes.slice(0, 12)));
 
   // Where a video's picture ends, in media seconds: at its duration, at the end of its cut-off
   // (`seconds` from its first frame's time `first`), or where its frames have shown the picture to
@@ -296,12 +297,13 @@
   const pieces = (item) => store('readonly', (s) => ranges(item.size_bytes).map((r, i) => s.get(item.sha256 + ':' + i)));
   // An address a <video> or an <img> plays a stored file from: a Blob of its pieces, which the
   // browser reads off the disk as they are played. A file is never in memory whole. None is made for
-  // a picture too big to show, or for a file whose first bytes are not of the class its name says:
-  // it cannot play. Checked each time a stored file is read for the stage, so a file stored before
-  // the checks came in is held to them too.
+  // a WebP too big to show, or for a file whose first bytes are not of the class its name says: it
+  // cannot play. Checked each time a stored file is read for the stage, so a file stored before the
+  // checks came in is held to them too.
   const source = (item) => pieces(item).then(async (list) => {
-    if (tooBig(item)) throw new Error('too big a picture');
-    if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, PROBE).arrayBuffer()))) throw new Error('not the class its name says');
+    const head = new Uint8Array(await list[0].slice(0, PROBE).arrayBuffer());
+    if (tooBig(item, head)) throw new Error('too big a WebP');
+    if (!looksLike(item.filename, head)) throw new Error('not the class its name says');
     return URL.createObjectURL(new Blob(list, { type: list[0].type }));
   });
 

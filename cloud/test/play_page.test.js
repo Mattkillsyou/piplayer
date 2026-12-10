@@ -1,6 +1,6 @@
 // The player page's own files (public/play.js, play-sw.js, play.css). play.js hands the functions
 // that decide things to the test when there is no document: the piece ranges of a file, what to
-// fetch next, when to switch playlists, what to delete, how long an item is shown, whether a picture
+// fetch next, when to switch playlists, what to delete, how long an item is shown, whether a WebP
 // is too big to show, where a video's picture ends, whether a stored file's first bytes are of the
 // class its name says, the text of sync_error and the sync query. The service worker runs here whole, against stand-ins for its
 // globals. What the server does with a computer is in computers.test.js, the page's frame in
@@ -14,6 +14,8 @@ import { BASE, Client, query, setupAdmin } from "./helpers.js";
 const play = globalThis.looperPlay;
 const PIECE = 16777216;
 const SHA = (c) => c.repeat(64);
+// A file's first bytes: strings as Latin-1, numbers as bytes, then 16 zeros.
+const bytes = (...parts) => new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...p].map((c) => c.charCodeAt(0)) : [p])).concat(Array(16).fill(0)));
 // A manifest as /api/sync answers it, as far as the page reads it.
 const item = (sha, extra = {}) => ({ position: 0, filename: `${sha[0]}.mp4`, sha256: sha, size_bytes: 1000, media_type: "video",
   natural_duration_seconds: 8, effective_duration_seconds: null, url: `http://elsewhere.test/api/media/${sha[0]}.mp4`, ...extra });
@@ -148,17 +150,27 @@ describe("play.js: how an item is shown", () => {
     expect(clip({ filename: "gif.mp4" })).toEqual({ picture: false, seconds: null });
   });
 
-  it("a picture over 100 MiB cannot play, whatever its name, a GIF too; a video of any size can", () => {
-    // a crafted WebP of 600 MB held the page's one thread for 32 s; one of 100 MiB errors in about 1.5 s
-    const MiB = 1048576, big = (filename, size_bytes, media_type = "image") => play.tooBig(item(SHA("d"), { filename, size_bytes, media_type }));
-    for (const name of ["d.webp", "d.jpg", "d.JPEG", "d.png", "d.bmp"]) {
-      expect(big(name, 100 * MiB), name).toBe(false);
-      expect(big(name, 100 * MiB + 1), name).toBe(true);
-      expect(big(name, 629145600), name).toBe(true);
+  it("a WebP over 32 MiB cannot play, whatever its name says: its first bytes say it is a WebP", () => {
+    // a crafted WebP of 100 MiB held the page's one thread 1.2 s, 2.6 s on a thread four times slower; one of 32 MiB under 60 ms there
+    const MiB = 1048576, big = (filename, size_bytes, first, media_type = "image") => play.tooBig(item(SHA("d"), { filename, size_bytes, media_type }), bytes(...first));
+    const WEBP = ["RIFF", 0xf8, 0xff, 0xff, 1, "WEBPVP8 "];
+    for (const name of ["d.webp", "d.jpg", "d.JPEG", "d.png", "d.bmp", "d.gif"]) {
+      expect(big(name, 32 * MiB, WEBP), name).toBe(false);
+      expect(big(name, 32 * MiB + 1, WEBP), name).toBe(true);
+      expect(big(name, 629145600, WEBP), name).toBe(true);
     }
-    expect(big("d.gif", 100 * MiB + 1, "video")).toBe(true); // a video to the console, a picture here
-    expect(big("d.gif", 3 * MiB, "video")).toBe(false);
-    expect(big("d.mp4", 5368709120, "video")).toBe(false);
+    expect(big("d.gif", 32 * MiB + 1, WEBP, "video")).toBe(true); // a video to the console, a picture here
+  });
+
+  it("a GIF, PNG, JPEG or BMP of any size can play, and so can a video", () => {
+    // a valid GIF of 124 MiB (1920x1080, 96 frames) loads in about 0.1 s, with no long task
+    const big = (filename, size_bytes, first, media_type = "image") => play.tooBig(item(SHA("d"), { filename, size_bytes, media_type }), bytes(...first));
+    expect(big("d.gif", 130237165, ["GIF89a"], "video")).toBe(false);
+    expect(big("d.bmp", 629145600, ["BM"])).toBe(false);
+    expect(big("d.png", 629145600, [0x89, "PNG\r\n", 0x1a, "\n"])).toBe(false);
+    expect(big("d.jpg", 629145600, [0xff, 0xd8, 0xff, 0xe0])).toBe(false);
+    expect(big("d.mp4", 5368709120, [0, 0, 0, 0x20, "ftypisom"], "video")).toBe(false);
+    expect(big("d.webp", 629145600, ["RIFF", 0xf8, 0xff, 0xff, 1, "AVI LIST"])).toBe(false); // no WebP: refused by its first bytes instead
   });
 });
 
@@ -200,7 +212,6 @@ describe("play.js: where a video's picture ends", () => {
 });
 
 describe("play.js: a stored file's first bytes", () => {
-  const bytes = (...parts) => new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...p].map((c) => c.charCodeAt(0)) : [p])).concat(Array(16).fill(0)));
   const JPEG = bytes(0xff, 0xd8, 0xff, 0xe0), PNG = bytes(0x89, "PNG\r\n", 0x1a, "\n"), GIF = bytes("GIF89a"), GIF87 = bytes("GIF87a"), WEBP = bytes("RIFF", 1, 2, 3, 4, "WEBPVP8 ");
   const BMP = bytes("BM"), MP4 = bytes(0, 0, 0, 0x20, "ftypisom"), MOV = bytes(0, 0, 0, 0x14, "ftypqt  ");
   // the EBML headers of a WebM (its length in one byte, as FFmpeg and Chrome write it) and of a Matroska file (in eight, as mkvmerge does)
@@ -751,12 +762,12 @@ describe("the page's files as the server sends them", () => {
       "if (document.hidden || (c.s && !c.s.v.readyState)) waitFor(c); else cue(c.item, c.index);",
       // but a picture is never read again while it loads: one slow to fail would start over each time and never fail
       "function waitFor(c) {\n    if (c.picture) return;",
-      // a picture too big to show never reaches a decoder
-      "if (tooBig(item)) throw new Error('too big a picture');",
+      // a WebP too big to show never reaches a decoder: its first bytes say it is one, whatever its name
+      "const head = new Uint8Array(await list[0].slice(0, PROBE).arrayBuffer());\n    if (tooBig(item, head)) throw new Error('too big a WebP');",
       // a screenshot due in the half second before a swap is put off by 600 ms, once
       "if (armed && !putOff) {",
       // no stored file reaches a decoder unless its first bytes are of the class its name says: as many as FFmpeg's first probe reads
-      "if (!looksLike(item.filename, new Uint8Array(await list[0].slice(0, PROBE).arrayBuffer()))) throw new Error('not the class its name says');",
+      "if (!looksLike(item.filename, head)) throw new Error('not the class its name says');",
       "const PROBE = 2048;",
     ]) expect(js).toContain(rule);
   });
