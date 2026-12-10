@@ -618,9 +618,10 @@ describe("the page's files as the server sends them", () => {
       "setInterval(sync, 30000)",
       "Math.max(15, shotEvery)", // a screenshot at most every 15 seconds
       "postMessage('refresh')",
-      "if (gone(got.status, got.body))",
-      "const then = await obey(cmd.command, answer)",
-      "const end = pieceEnd(",
+      // what the plain functions decide is what the page does: the sync's own answer, the command's result, the piece's end
+      "const got = await api('sync/' + encodeURIComponent(device.device_id) + '?' + query, null, (res) => res.json().then((body) => ({ status: res.status, body })));\n      if (gone(got.status, got.body)) {",
+      "const then = await obey(cmd.command, answer);\n    if (then === 'sync') syncAgain = true;\n    else if (then === 'reload') await leave();",
+      "const end = pieceEnd(got.status, got.blob ? got.blob.size : 0, b - a + 1);\n      if (end !== 'store') return end;",
       // the element on screen that breaks after the copy underneath (the same file) told first goes to the fresh copy
       "if (c) spoiled(c); else if (on && on.s === s) cut();",
       // the end a cue learns is the file's only once that play-through reaches its end (not at a cut)
