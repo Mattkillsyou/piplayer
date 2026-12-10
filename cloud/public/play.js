@@ -83,12 +83,20 @@
   const endOf = (duration, first, seconds, tail) => Math.min(duration, seconds ? first + seconds : Infinity, tail || Infinity);
 
   // What a play-through has shown of where its picture ends, after a frame at `time` (`seen`: what it
-  // had shown before, or nothing): the latest frame's time and the shortest step between two frames
-  // in a row, which is one frame's length. A gap (the page hidden for a while, a busy moment) only
-  // makes a step longer, so it never moves the end: one step after the latest frame, `last + step`,
-  // Infinity until two frames have come.
-  const seenAfter = (seen, time) => (!seen ? { last: time, step: Infinity }
-    : time > seen.last ? { last: time, step: Math.min(seen.step, time - seen.last) } : seen);
+  // had shown before, or nothing): the latest frame's time and the step between two frames in a row
+  // that came most often (`count`: how often each step came, by the millisecond), which is one
+  // frame's length. The end is one step after the latest frame, `last + step`, Infinity until two
+  // frames have come. A gap in the middle (a busy moment) only makes one step longer and does not move
+  // the end, nor does one odd short step in a file of variable frame rate, which as the shortest step
+  // cut its last frame to one refresh at every loop point. A gap over the last frames (a busy moment
+  // at the very end) gives an end too early, and the loop then keeps those frames off screen for the
+  // page's life.
+  function seenAfter(seen, time) {
+    if (!seen) return { last: time, step: Infinity, count: {} };
+    if (time <= seen.last) return seen;
+    const step = time - seen.last, ms = Math.round(step * 1000), n = seen.count[ms] = (seen.count[ms] || 0) + 1;
+    return { last: time, step: n > (seen.count[Math.round(seen.step * 1000)] || 0) ? step : seen.step, count: seen.count };
+  }
 
   // Whether a file's first bytes are of the class its name says, for the eleven kinds an upload may
   // be (src/uploads.js): a picture's name needs the bytes of one of the five picture kinds, a video's

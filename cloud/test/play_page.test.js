@@ -172,7 +172,7 @@ describe("play.js: where a video's picture ends", () => {
     expect(play.endOf(3, 0, 5, 2.9)).toBe(2.9);
   });
 
-  it("a play-through shows it one frame after its latest frame, a frame being the shortest step between two in a row", () => {
+  it("a play-through shows it one frame after its latest frame, a frame being the step between two in a row that came most often", () => {
     const step = 1 / 30, end = (seen) => seen.last + seen.step;
     const frames = (shown) => { let seen; for (let n = 0; n < 60; n++) if (shown(n)) seen = play.seenAfter(seen, n * step); return seen; };
     const whole = frames(() => true);
@@ -180,14 +180,22 @@ describe("play.js: where a video's picture ends", () => {
     expect(play.seenAfter(whole, 0.5)).toBe(whole); // an earlier frame (a rewind) changes nothing
     expect(play.seenAfter(whole, whole.last)).toBe(whole);
     expect(end(play.seenAfter(undefined, 0))).toBe(Infinity); // one frame: no step, no end yet
-    // A gap in the frames moves nothing: the page hidden from frame 24 to 44, or busy just before the
-    // end. Taken as one frame's length, the step over the gap put the end at 2.23 s and at 2.37 s.
+    // A gap in the frames (a busy moment) moves nothing, in the middle or just before the last frame.
+    // Taken as one frame's length, the step over the gap put the end at 2.23 s and at 2.37 s.
     expect(end(frames((n) => n < 24 || n > 44))).toBeCloseTo(2, 9);
     expect(end(frames((n) => n < 48 || n === 59))).toBeCloseTo(2, 9);
+    // A gap over the last frames is a known limit: the end comes early, one step after the latest frame seen.
+    expect(end(frames((n) => n < 48))).toBeCloseTo(1.6, 9);
     // a clip of 10 frames a second learns too
     let slow;
     for (let n = 0; n < 20; n++) slow = play.seenAfter(slow, n / 10);
     expect(end(slow)).toBeCloseTo(2, 9);
+    // A file of variable frame rate keeps its last frame whole, whatever odd step it has before it: vfr10.mp4 is 10 frames a
+    // second with one step of 20 ms (1.000 to 1.020). Taken as one frame's length, that step cut the last frame to one refresh.
+    let vfr;
+    for (const t of [...Array.from({ length: 11 }, (_, n) => n / 10), 1.02, ...Array.from({ length: 19 }, (_, n) => 1.1 + n / 10)]) vfr = play.seenAfter(vfr, t);
+    expect(vfr.last).toBeCloseTo(2.9, 9);
+    expect(end(vfr)).toBeCloseTo(3, 9);
   });
 });
 
