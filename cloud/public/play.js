@@ -49,9 +49,11 @@
     return items(fresh).every((it) => ok.has(it.sha256) || failed.has(it.sha256)) ? 'switch' : 'wait';
   }
 
-  // The stored keys a playlist does not use: every key whose sha256 is none of its items'.
-  function stale(keys, list) {
-    const used = new Set(list.map((it) => it.sha256));
+  // The stored keys nothing uses: every key whose sha256 is none of the items of the playlist on
+  // screen, nor of the one coming in, nor that of the file in flight (an item, or null): a download
+  // given up halfway is not deleted under the one that goes on.
+  function stale(keys, shown, coming, inFlight) {
+    const used = new Set(items(shown).concat(items(coming), inFlight || []).map((it) => it.sha256));
     return keys.filter((key) => !used.has(String(key).split(':')[0]));
   }
 
@@ -100,14 +102,14 @@
     ].filter(Boolean).join('; ');
   }
 
-  // The query of a sync. `now` is what is on screen, {index, filename}, or null when idle: then the
-  // position and the name are left out, because an empty position is a 400. `looper` is the app's
-  // window.looper, or nothing in a browser.
-  function syncQuery(now, error, looper) {
-    const q = new URLSearchParams({ player_status: now ? 'playing' : 'idle' });
-    if (now) {
-      q.set('current_position', now.index);
-      q.set('current_filename', now.filename);
+  // The query of a sync. `on` is the cue on screen (never the one cued underneath), or null when
+  // idle: then the position and the name are left out, because an empty position is a 400.
+  // `looper` is the app's window.looper, or nothing in a browser.
+  function syncQuery(on, error, looper) {
+    const q = new URLSearchParams({ player_status: on ? 'playing' : 'idle' });
+    if (on) {
+      q.set('current_position', on.index);
+      q.set('current_filename', on.item.filename);
     }
     q.set('player_version', looper ? looper.version : '1.0.0');
     q.set('sync_error', error);
@@ -752,7 +754,7 @@
   // One that still does not fit fails once more, and waits for the next deletion.
   function tidy() {
     store('readonly', (s) => s.getAllKeys()).then((keys) => {
-      const old = stale(keys, items(shown).concat(items(coming), inFlight || []));
+      const old = stale(keys, shown, coming, inFlight);
       if (!old.length) return;
       old.forEach((key) => ok.delete(String(key).split(':')[0]));
       return store('readwrite', (s) => { old.forEach((key) => s.delete(key)); }).then(() => {
@@ -828,7 +830,7 @@
     }
     syncing = true;
     try {
-      const query = syncQuery(on && { index: on.index, filename: on.item.filename }, syncError(shown, wanted(), unplayable, failed), looper);
+      const query = syncQuery(on, syncError(shown, wanted(), unplayable, failed), looper);
       const got = await api('sync/' + encodeURIComponent(device.device_id) + '?' + query, null, (res) => res.json().then((body) => ({ status: res.status, body })));
       if (gone(got.status, got.body)) {
         // The device is gone from the console: back to the sign-in screen. What is stored stays;

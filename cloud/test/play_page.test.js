@@ -110,12 +110,17 @@ describe("play.js: when to switch playlists", () => {
 });
 
 describe("play.js: what to delete after a switch", () => {
-  it("is every stored key whose sha256 is not an item of the playlist", () => {
-    const keys = [`${A.sha256}:0`, `${A.sha256}:1`, `${A.sha256}:ok`, `${B.sha256}:0`, `${B.sha256}:ok`, `${C.sha256}:0`];
-    expect(play.stale(keys, [B])).toEqual([`${A.sha256}:0`, `${A.sha256}:1`, `${A.sha256}:ok`, `${C.sha256}:0`]);
-    expect(play.stale(keys, [A, B, C])).toEqual([]);
-    expect(play.stale(keys, [])).toEqual(keys);
-    expect(play.stale([], [A])).toEqual([]);
+  it("is every stored key whose sha256 is none of the items on screen, coming in or in flight", () => {
+    const D = item(SHA("d"));
+    const a = [`${A.sha256}:0`, `${A.sha256}:1`, `${A.sha256}:ok`], d = [`${D.sha256}:0`];
+    const keys = [...a, `${B.sha256}:0`, `${B.sha256}:ok`, `${C.sha256}:0`, ...d];
+    expect(play.stale(keys, manifest("h1", [B]), null, null)).toEqual([...a, `${C.sha256}:0`, ...d]);
+    expect(play.stale(keys, manifest("h1", [B]), manifest("h2", [C]), null)).toEqual([...a, ...d]);
+    // the file in flight keeps its pieces, whatever the playlists hold
+    expect(play.stale(keys, manifest("h1", [B]), manifest("h2", [C]), D)).toEqual(a);
+    expect(play.stale(keys, manifest("h1", [A, B, C]), null, D)).toEqual([]);
+    expect(play.stale(keys, manifest(null, []), null, null)).toEqual(keys);
+    expect(play.stale([], manifest("h1", [A]), null, null)).toEqual([]);
   });
 });
 
@@ -221,11 +226,13 @@ describe("play.js: sync_error", () => {
 
 describe("play.js: the sync query", () => {
   const params = (q) => Object.fromEntries(new URLSearchParams(q));
+  // the cue on screen, as the page holds it: its index in the playlist and its item
+  const cue = (index, filename) => ({ index, item: item(SHA(filename[0]), { position: index, filename }), picture: false, seconds: null, ready: true });
 
   it("playing in the Windows app and in the Mac app", () => {
-    expect(params(play.syncQuery({ index: 2, filename: "c.mp4" }, "", { platform: "win32", version: "1.0.0" }))).toEqual({
+    expect(params(play.syncQuery(cue(2, "c.mp4"), "", { platform: "win32", version: "1.0.0" }))).toEqual({
       player_status: "playing", current_position: "2", current_filename: "c.mp4", player_version: "1.0.0", sync_error: "", pi_model: "Windows app" });
-    expect(params(play.syncQuery({ index: 0, filename: "a.mp4" }, "cannot play: b.mp4", { platform: "darwin", version: "1.2.3" }))).toEqual({
+    expect(params(play.syncQuery(cue(0, "a.mp4"), "cannot play: b.mp4", { platform: "darwin", version: "1.2.3" }))).toEqual({
       player_status: "playing", current_position: "0", current_filename: "a.mp4", player_version: "1.2.3", sync_error: "cannot play: b.mp4", pi_model: "Mac app" });
   });
 
@@ -236,7 +243,7 @@ describe("play.js: the sync query", () => {
   });
 
   it("in a browser the version is 1.0.0 and the model Browser; nothing else is ever sent", () => {
-    const q = play.syncQuery({ index: 1, filename: "b.mp4" }, "", undefined);
+    const q = play.syncQuery(cue(1, "b.mp4"), "", undefined);
     expect(params(q)).toEqual({ player_status: "playing", current_position: "1", current_filename: "b.mp4", player_version: "1.0.0", sync_error: "", pi_model: "Browser" });
     expect(q).not.toMatch(/camera_supported|decode_mode|v1\.0\.0/);
   });
@@ -579,6 +586,27 @@ describe("the page's files as the server sends them", () => {
       "if (v && v.paused && !v.ended && !v.error && !document.hidden) play(v);",
       "v.addEventListener('pause', () => { if (on && on.s === s) goOn(); });",
       "document.addEventListener('visibilitychange', goOn);",
+      // a file that has played to its end since its last error gets one more try (contracts E16a)
+      "const sha = c.item.sha256, retry = whole.delete(sha);",
+      // what failed for lack of space is fetched again once a deletion has made room
+      "failed.forEach((why, sha) => { if (why === 'space') failed.delete(sha); });",
+      // nothing left to fetch: what a download given up halfway left behind goes
+      "if (hashOf(shown) !== null) tidy();\n    } finally {\n      fetching = false;",
+      // the keep list, and the sync names what is on screen, never what is only cued
+      "const old = stale(keys, shown, coming, inFlight);",
+      "const query = syncQuery(on, syncError(shown, wanted(), unplayable, failed), looper);",
+      // a browser asks for the wake lock at once, not only at the click
+      "awake();\n      document.addEventListener('visibilitychange', awake);",
+      // the first sync waits for the first picture, at most 10 seconds
+      "return Promise.race([begun, sleep(10000)]);",
+      // the computer is added only once the browser has shown that it stores what the answer holds
+      "localStorage.setItem('looper.device', 'x'.repeat(512));",
+      // every part of a piece body resets the silence timer
+      "transform: (part, out) => { alive(); out.enqueue(part); }",
+      // slow is not broken: a copy not ready after 10 s is cued again, never named in sync_error
+      "if (document.hidden || (c.s && !c.s.v.readyState)) waitFor(c); else cue(c.item, c.index);",
+      // a screenshot due in the half second before a swap is put off by 600 ms, once
+      "if (armed && !putOff) {",
     ]) expect(js).toContain(rule);
   });
 
@@ -596,7 +624,7 @@ describe("the page's files as the server sends them", () => {
   it("the sync query is one the device API takes, and the devices row gets its status, file, version and model from it", async () => {
     const d = await computer("Front window");
     expect(d.device_id).toMatch(/^front-window-[a-z0-9]{4}$/);
-    let res = await sync(d, play.syncQuery({ index: 2, filename: "c.mp4" }, "cannot play: b.mp4", { platform: "win32", version: "1.0.0" }));
+    let res = await sync(d, play.syncQuery({ index: 2, item: item(SHA("c"), { filename: "c.mp4" }) }, "cannot play: b.mp4", { platform: "win32", version: "1.0.0" }));
     expect(res.status).toBe(200);
     const body = await res.json();
     // what the page reads of the answer
