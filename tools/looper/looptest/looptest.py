@@ -1408,6 +1408,9 @@ def selfcheck(clips_folder):
     assert died["verdict"] == "FAIL" and died["reason"].startswith("12 BLACK captures at a join"), died
     frozen = app(only({(2, 9)}, 30))
     assert frozen["verdict"] == "FAIL" and frozen["points"][1]["held"][0][0] == 9, frozen
+    # A frame frozen to the end from 0.67 s after the last join is past that join's own second: the
+    # seconds after it, to where the grab stopped, are the baseline's, and it is HELD there.
+    assert app(only({(2, 20)}, 30))["verdict"] == "PASS, BASELINE DIRTY"
     # A frame number going backwards away from the joins is the player too: an old frame flashed up,
     # or the last 0.67 s played again before every loop point, just outside the join's own second.
     back = clip(play(30, 300, only({(1, 200)}, [(200, f), (197, f)])), 30, 300, 3)
@@ -1554,6 +1557,11 @@ def selfcheck(clips_folder):
         caps[480] = (*caps[480][:1], UNREADABLE, *caps[480][2:])
         mended = kept_run(looped, caps, pictures)
         assert clip(caps, 30, 300, 3)["verdict"] == "FAIL" and "FAIL" not in mended["verdict"] and mended["torn"] == 1, mended
+    # A kept app run is judged as the run judged it: to where the grab stopped, black from a second
+    # after its last join to the end included.
+    dark_end = [(t, v, 0.0) for t, v in play(30, 300, lambda loop, n: [(BLACK, f)] if loop == 2 and n >= 30 else None) if 3 < t < 21.98]
+    app_kept = kept_run({"clip": "made-up", "method": "app", "loops": 3, "playlist": one(30, 300)}, dark_end)
+    assert app_kept["verdict"] == "FAIL" and clip(dark_end, 30, 300, 3)["verdict"] == "PASS", app_kept
     # A grabber that takes time over a grab: the picture was taken somewhere in the 16.7 ms before
     # its stamp. A frame up 100 ms is six captures; they prove 83 ms on screen if each is the moment
     # of its stamp, and only 67 if not, which is not HELD, and the 67 ms lost across the join are
