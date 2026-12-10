@@ -681,15 +681,18 @@ describe("the page's files as the server sends them", () => {
       // a file gets one more try after an error, again after each play-through to its end (contracts E16a, its first
       // play-through included), and what is passed over is tried again every five minutes, as the Pi does
       "const sha = c.item.sha256, retry = !spent.has(sha);\n    spent.add(sha);",
-      "spent.delete(on.item.sha256);",
-      "setInterval(() => {\n    if (!unplayable.size) return;\n    unplayable = new Set();\n    if (!on && !up) advance(-1, true);\n  }, 300000);",
+      // and stays named in sync_error until a try plays it to its end (B4: sent on every sync while it lasts), so
+      // the console never closes the sync-error alert for a recovery that did not happen
+      "spent.delete(on.item.sha256);\n      retrying.delete(on.item.sha256);",
+      "setInterval(() => {\n    if (!unplayable.size) return;\n    unplayable.forEach((sha) => retrying.add(sha));\n    unplayable = new Set();\n    if (!on && !up) advance(-1, true);\n  }, 300000);",
+      "unplayable = new Set();\n    retrying.clear();",
       // what failed for lack of space is fetched again once a deletion has made room
       "failed.forEach((why, sha) => { if (why === 'space') failed.delete(sha); });",
       // nothing left to fetch: what a download given up halfway left behind goes
       "if (hashOf(shown) !== null) tidy();\n    } finally {\n      fetching = false;",
       // the keep list, and the sync names what is on screen, never what is only cued
       "const old = stale(keys, shown, coming, inFlight);",
-      "const query = syncQuery(on, syncError(shown, wanted(), unplayable, failed), looper);",
+      "const query = syncQuery(on, syncError(shown, wanted(), new Set([...unplayable, ...retrying]), failed), looper);",
       // a browser asks for the wake lock at once, not only at the click
       "awake();\n      document.addEventListener('visibilitychange', awake);",
       // the first sync waits for the first picture, at most 10 seconds

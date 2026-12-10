@@ -560,6 +560,7 @@
     if (on && !cutting) {
       const end = on.seen && !on.unseen ? on.seen.last + on.seen.step : Infinity;
       spent.delete(on.item.sha256);
+      retrying.delete(on.item.sha256);
       if (end < Infinity) tails[tailKey(on)] = Math.max(tails[tailKey(on)] || 0, end);
     }
     if (up && up.ready) return swap();
@@ -674,6 +675,7 @@
 
   const ok = new Set();         // sha256 of every file stored whole and checked
   let unplayable = new Set();   // sha256 of what would not play since the playlist on screen came up, or the last retry of it
+  const retrying = new Set();   // sha256 of what was passed over and is being tried again, until a try plays it to its end
   const spent = new Set();      // sha256 of what has had its one more try and not played to its end since
   const playable = (it) => ok.has(it.sha256) && !unplayable.has(it.sha256);
 
@@ -703,9 +705,12 @@
   // What is passed over is tried again every five minutes, as the Pi tries its playlist again every
   // tenth cycle (FAULT_RETRY_CYCLES, player/player/daemon.py): two crashes of the graphics process
   // in a row break the one more try too, and STANDING BY then ends by itself. A file that breaks
-  // every time breaks once each five minutes.
+  // every time breaks once each five minutes. It is named in sync_error until a try has played it to
+  // its end: left out meanwhile, the console would close its alert and send a recovery that did not
+  // happen, and open a new alert once the file broke again.
   setInterval(() => {
     if (!unplayable.size) return;
+    unplayable.forEach((sha) => retrying.add(sha));
     unplayable = new Set();
     if (!on && !up) advance(-1, true);
   }, 300000);
@@ -834,6 +839,7 @@
     shown = coming;
     coming = null;
     unplayable = new Set();
+    retrying.clear();
     try { localStorage.setItem('looper.manifest', JSON.stringify(shown)); } catch (e) { /* full: it plays on */ }
     advance(-1, true);
     if (hashOf(shown) !== null) tidy();
@@ -887,7 +893,7 @@
     }
     syncing = true;
     try {
-      const query = syncQuery(on, syncError(shown, wanted(), unplayable, failed), looper);
+      const query = syncQuery(on, syncError(shown, wanted(), new Set([...unplayable, ...retrying]), failed), looper);
       const got = await api('sync/' + encodeURIComponent(device.device_id) + '?' + query, null, (res) => res.json().then((body) => ({ status: res.status, body })));
       if (gone(got.status, got.body)) {
         // The device is gone from the console: back to the sign-in screen. What is stored stays;
