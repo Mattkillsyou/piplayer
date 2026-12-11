@@ -872,6 +872,8 @@ describe("the page's files as the server sends them", () => {
       // a file gets one more try after an error, again after each play-through to its end (contracts E16a, its first
       // play-through included), and what is passed over is tried again every five minutes, as the Pi does
       "const sha = c.item.sha256, retry = !spent.has(sha);\n    spent.add(sha);",
+      // a video that comes up with sound and no picture (no error is raised) is a file that will not play
+      "s.v.addEventListener('canplaythrough', () => { if (up === c) (s.v.videoWidth ? rehearse(c) : spoiled(c)); }, { once: true });",
       // and stays named in sync_error until a try plays it to its end (B4: sent on every sync while it lasts), so
       // the console never closes the sync-error alert for a recovery that did not happen
       "spent.delete(on.item.sha256);\n      retrying.delete(on.item.sha256);",

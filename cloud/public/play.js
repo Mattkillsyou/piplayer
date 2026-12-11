@@ -592,7 +592,12 @@
       if (up !== c) return URL.revokeObjectURL(url);
       if (s.url) URL.revokeObjectURL(s.url);
       Object.assign(s, { url, sha: item.sha256, first: null });
-      s.v.addEventListener('canplaythrough', () => { if (up === c) rehearse(c); }, { once: true });
+      // A file whose picture the browser cannot read and whose sound it can comes up as sound alone,
+      // and raises no error: H.265 with sound where the browser has no decoder for it (every Chrome
+      // before 107, so the app for macOS 10.11 and 10.12, which is Chrome 102), by Chromium's source
+      // any picture its demuxer skips (ProRes, MPEG-2) with sound, and a file that is sound only. A
+      // video with no picture is a file that will not play. A Pi plays the sound of such a file.
+      s.v.addEventListener('canplaythrough', () => { if (up === c) (s.v.videoWidth ? rehearse(c) : spoiled(c)); }, { once: true });
       s.v.src = url;
     }, () => spoiled(c));
   }
