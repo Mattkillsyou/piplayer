@@ -1,8 +1,9 @@
 // The computer looper's pages: GET /play (what a computer opens to become a looper, in its three
 // states), GET /play-sw.js (its service worker, served from the root so its scope can be /play)
-// and GET /looper (the downloads and first-open steps) with its menu entry. What POST
+// and GET /looper (the downloads and first-open steps) with its menu entry and the one download
+// that comes through this site (GET /looper/Projection5000-Looper-mac-intel-old.dmg). What POST
 // /play/register does is in computers.test.js; the page's own script and styles are not needed here.
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { Client } from "./helpers.js";
 import { roles } from "./pages_common.js";
@@ -58,6 +59,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   env.ASSETS = assets;
+  vi.restoreAllMocks();
 });
 
 describe("GET /play", () => {
@@ -161,6 +163,8 @@ describe("GET /looper", () => {
     ["Projection5000-Looper-mac-arm64.dmg", "Download for Mac (Apple Silicon)"],
     ["Projection5000-Looper-mac-intel.dmg", "Download for Mac (Intel)"],
   ];
+  const RELEASE = "https://github.com/Mattkillsyou/piplayer/releases/download/looper-v1.0.0";
+  const OLD_MAC = "Projection5000-Looper-mac-intel-old.dmg";
   const WINDOWS = [
     "<li>Open <code>Projection5000-Looper-Setup.exe</code> and click <em>Install</em>.</li>",
     '<li>If Windows says "Windows protected your PC", click <em>More info</em>, then <em>Run anyway</em>.</li>',
@@ -174,7 +178,7 @@ describe("GET /looper", () => {
   // Every <li> of one list, each on one line.
   const items = (ol) => [...ol.matchAll(/<li>[\s\S]*?<\/li>/g)].map((m) => m[0].replace(/\s+/g, " "));
 
-  it("every signed-in role gets the three v1.0.0 downloads, Open in browser and the first-open steps, with no help text", async () => {
+  it("every signed-in role gets the four v1.0.0 downloads, Open in browser and the first-open steps, with no help text", async () => {
     for (const role of ["viewer", "editor", "admin"]) {
       const res = await r[role].get("/looper");
       expect(res.status, role).toBe(200);
@@ -183,10 +187,12 @@ describe("GET /looper", () => {
       const main = /<main id="main" class="container">([\s\S]*)<\/main>/.exec(page)[1];
       expect(main).toContain("<h1>Video Looper</h1>");
       expect(main).toContain('<span class="page-meta">version <strong>1.0.0</strong> · Alpaca</span>');
-      // the four buttons, in this order, in one row
+      // the five buttons, in this order, in one row: three files straight from the release, the
+      // fourth through this site
       const row = /<div class="row">([\s\S]*?)<\/div>/.exec(main)[1];
       expect([...row.matchAll(/<a [^>]*>[^<]*<\/a>/g)].map((m) => m[0])).toEqual([
-        ...FILES.map(([file, label]) => `<a class="button primary" href="https://github.com/Mattkillsyou/piplayer/releases/download/looper-v1.0.0/${file}">${label}</a>`),
+        ...FILES.map(([file, label]) => `<a class="button primary" href="${RELEASE}/${file}">${label}</a>`),
+        `<a class="button primary" href="/looper/${OLD_MAC}">Download for Mac (Intel, macOS 10.11 or 10.12)</a>`,
         '<a class="button" href="/play">Open in browser</a>',
       ]);
       expect(main).toContain("<h2>First time on this computer</h2>");
@@ -205,6 +211,43 @@ describe("GET /looper", () => {
   it("nobody signed in -> 303 /login", async () => {
     const res = await new Client().get("/looper");
     expect([res.status, res.headers.get("location")]).toEqual([303, "/login"]);
+  });
+
+  // macOS 10.11 does not trust GitHub's download hosts and does trust this site (pages/looper.js).
+  it("the download for macOS 10.11 and 10.12 is the release's file, passed on by this site as an attachment, to anyone signed in", async () => {
+    const asked = [];
+    const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (...args) => {
+      asked.push(args.map(String));
+      return new Response("the disk image", { headers: { "content-type": "application/octet-stream", "x-github-request-id": "1" } });
+    });
+    for (const role of ["viewer", "editor", "admin"]) {
+      const res = await r[role].get(`/looper/${OLD_MAC}`);
+      expect(res.status, role).toBe(200);
+      expect(new TextDecoder().decode(await res.arrayBuffer()), role).toBe("the disk image");
+      expect(res.headers.get("content-type"), role).toBe("application/x-apple-diskimage");
+      expect(res.headers.get("content-disposition"), role).toBe(`attachment; filename="${OLD_MAC}"`);
+      expect(res.headers.get("cache-control"), role).toBe("no-store");
+      expect(res.headers.get("x-github-request-id"), role).toBeNull();
+    }
+    // the address alone: nothing of the visitor's (cookie, headers) goes to GitHub
+    expect(asked).toEqual(Array(3).fill([`${RELEASE}/${OLD_MAC}`]));
+    // a HEAD gets the same headers and asks the release for nothing
+    const head = await r.editor.fetch(`/looper/${OLD_MAC}`, { method: "HEAD" });
+    expect([head.status, head.headers.get("content-disposition")]).toEqual([200, `attachment; filename="${OLD_MAC}"`]);
+    expect(upstream).toHaveBeenCalledTimes(3);
+  });
+
+  it("that download: 502 when the release does not answer with the file or cannot be reached, and nobody signed in -> 303 /login without asking the release", async () => {
+    const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("Not Found", { status: 404 }));
+    const res = await r.editor.get(`/looper/${OLD_MAC}`);
+    expect(res.status).toBe(502);
+    expect(await res.text()).not.toContain("Not Found");
+    upstream.mockRejectedValueOnce(new TypeError("Network connection lost"));
+    expect((await r.editor.get(`/looper/${OLD_MAC}`)).status).toBe(502);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const anon = await new Client().get(`/looper/${OLD_MAC}`);
+    expect([anon.status, anon.headers.get("location")]).toEqual([303, "/login"]);
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 
   it("the menu has Video Looper second, right after the SD Flasher, as a plain link, for editors and admins; none for a viewer", async () => {
