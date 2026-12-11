@@ -55,14 +55,25 @@ cp "dist/$name-darwin-$cpu/LICENSE" "dist/$name-darwin-$cpu/LICENSES.chromium.ht
 # comes unsigned).
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
+# OS X 10.11.0 to 10.11.3 read only the first code directory and the SHA-1 hashes of the resources; 10.11.4 is
+# the first to read a second directory. For code built for 10.11.0, codesign puts a SHA-1 directory first and
+# the SHA-256 one beside it (Apple TN3126). A codesign that stops doing so must fail this build, not the old
+# Macs.
+if [ "$arch" = intel-old ]; then
+    shown="$(codesign -dvvv "$app" 2>&1)" || true
+    case "$shown" in
+        *"Hash choices=sha1,sha256"*) ;;
+        *) printf '%s\n' "$shown" 'codesign shows no "Hash choices=sha1,sha256": no SHA-1 code directory' >&2; exit 1 ;;
+    esac
+fi
 
 # Smoke test before anything is released: the built app plays its bundled clip twice, its kiosk window reports
 # simple full screen, and it exits 0.
 "$app/Contents/MacOS/$name" --smoke || { echo "app --smoke failed" >&2; exit 1; }
 echo "OK: $app --smoke exited 0"
 
-# The DMG: the .app plus an Applications link, compressed. HFS+ by name: the Intel image must open on macOS
-# 10.13, and a new macOS left to choose may make an APFS image, which an old Mac may refuse.
+# The DMG: the .app plus an Applications link, compressed. HFS+ by name: the Intel images must open on macOS
+# 10.13 and 10.11, and a new macOS left to choose may make an APFS image, which an old Mac may refuse.
 dmgroot=dist/dmg
 mkdir -p "$dmgroot"
 cp -R "$app" "$dmgroot/"
