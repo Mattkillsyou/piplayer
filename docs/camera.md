@@ -183,6 +183,21 @@ change gets the `/var/lib` env-file path (its `/etc` copy is moved).
 `--uninstall` removes the unit, the container and the credentials file;
 Docker itself stays installed.
 
+## USB webcam for the Map page
+
+The Map page needs a camera that sees the whole picture. Plug any USB webcam
+into the Pi (UVC, which nearly all are) and point it at the wall: the next Map
+session uses it, with no setting on the console or the Pi. While one is
+plugged in it wins over the room camera, and the Map page names it under
+**camera**. It can stay plugged in afterwards: only Map sessions use it, and
+the dashboard snapshots still come from the room camera.
+
+The player reads it with ffmpeg through V4L2
+(`/dev/v4l/by-id/usb-*-video-index0`, MJPEG at 1920x1080 or the nearest size
+the webcam has) and drops the first second of each grab while its auto
+exposure settles. install-player.sh already puts the player user in the
+`video` group and installs ffmpeg, so there is nothing to add.
+
 ## `[camera]` keys in config.toml
 
 | Key | Env override | Default | Meaning |

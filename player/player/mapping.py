@@ -16,7 +16,8 @@ install-player.sh switches that cache off in board.conf (an mpv already running 
 Calibration shows a numbered grid, white, black and Gray-code stripes with overlay-add, which mpv draws
 after the shader: they are always raw projector pixels, whatever warp is on. The camera's view of each
 goes to the console, where the browser decodes the stripes, numbers the grid crossings and builds the
-camera -> projector mesh the operator drags the corners on."""
+camera -> projector mesh the operator drags the corners on. The camera is a USB webcam plugged into the Pi
+when there is one (plugged in for this, so it wins over the room camera), else the room camera's stream."""
 import hashlib
 import io
 import json
@@ -30,7 +31,7 @@ import requests
 from PIL import Image, ImageChops, ImageDraw
 
 from . import __version__
-from .camera import CameraError, grab_jpeg
+from .camera import CameraError, find_usb_camera, grab_jpeg, usb_camera_name
 from .config import PlayerConfig
 from .mpv_client import MpvClient
 from .screens import _font
@@ -68,7 +69,7 @@ JOB_JOIN_SECONDS = 18         # one grab (camera.CAPTURE_TIMEOUT_SECONDS) and on
 STOP_SECONDS = 2              # what a stopping daemon gives the session to wind down
 MAX_FAILURES = 10
 ERROR_MAX_LEN = 200
-NO_CAMERA = "no camera stream on this projector"
+NO_CAMERA = "no camera: plug a USB webcam into the Pi, or set up its room camera"
 
 # Two grabs, shrunk (JPEG draft mode decodes at 1/4 size, cheaply) and grey, show different pictures when
 # more than CHANGED of their pixels moved CHANGE_LEVEL grey levels or more. On synthetic camera views the
@@ -486,10 +487,12 @@ class MapSession(threading.Thread):
 
     def _poll(self) -> dict:
         w, h = self.size
+        usb = find_usb_camera()
         r = self.http.get(
             f"{self.cfg.cms_url}/api/map/{self.cfg.device_id}", headers=_headers(self.cfg),
             params={"rev": self._rev, "state": self.state, "error": self.errors["calibration"] or self.errors["live"],
-                    "w": w, "h": h, "seq_kinds": ",".join(sequence(w, h))},
+                    "w": w, "h": h, "seq_kinds": ",".join(sequence(w, h)),
+                    "camera": f"USB webcam ({usb_camera_name(usb)})" if usb else ""},
             timeout=HTTP_TIMEOUT, verify=self.cfg.verify_tls,
         )
         r.raise_for_status()
@@ -524,11 +527,12 @@ class MapSession(threading.Thread):
         self._job.start()
 
     def _camera_url(self) -> str:
-        return (self.camera.rtsp_url if self.camera is not None else "") or ""
+        """A USB webcam plugged into the Pi, else the room camera's stream, else "" (no camera)."""
+        return find_usb_camera() or (self.camera.rtsp_url if self.camera is not None else "") or ""
 
     def _grab(self, url: str) -> bytes:
         # the Wyze bridge's stream describes itself up front: no probing, a fresher frame sooner
-        return grab_jpeg(url, fast=self.camera.source == "wyze")
+        return grab_jpeg(url, fast=getattr(self.camera, "source", "") == "wyze")
 
     def _output_size(self) -> tuple[int, int]:
         """mpv's OSD size: the projector's own pixels, which overlays are drawn in 1:1."""

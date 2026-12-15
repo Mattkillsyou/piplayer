@@ -68,6 +68,31 @@ def test_non_rtsp_input_skips_the_transport_option(ffmpeg):
     assert "-rtsp_transport" not in ffmpeg["calls"][0][0]
 
 
+def test_a_usb_webcam_is_read_through_v4l2_as_mjpeg_and_its_warm_up_dropped(ffmpeg):
+    webcam = "/dev/v4l/by-id/usb-Razer_Inc_Razer_Kiyo_V2_X-video-index0"
+    assert grab_jpeg(webcam, fast=True) == JPEG
+    cmd = ffmpeg["calls"][0][0]
+    assert cmd[cmd.index("-f") + 1] == "v4l2" and cmd[cmd.index("-input_format") + 1] == "mjpeg"
+    assert cmd[cmd.index("-video_size") + 1] == "1920x1080" and cmd[cmd.index("-i") + 1] == webcam
+    assert cmd.index("-i") < cmd.index("-ss") and cmd[cmd.index("-ss") + 1] == "1"   # dropped after opening
+    assert "-rtsp_transport" not in cmd and "-probesize" not in cmd and "-map" not in cmd
+    assert cmd[cmd.index("-frames:v") + 1] == "1" and cmd[-1] == "-"
+
+
+def test_the_usb_webcam_is_the_first_by_id_picture_node(tmp_path):
+    for name in ("usb-Zeta_Cam-video-index0", "usb-Alpha_Cam-video-index1", "usb-Alpha_Cam-video-index0",
+                 "platform-fe801000.csi-video-index0"):
+        (tmp_path / name).write_text("")
+    pattern = str(tmp_path / "usb-*-video-index0")
+    assert camera_mod.find_usb_camera(pattern) == str(tmp_path / "usb-Alpha_Cam-video-index0")
+    assert camera_mod.find_usb_camera(str(tmp_path / "none-*")) == ""
+
+
+def test_a_usb_webcam_without_a_kernel_name_is_named_by_its_link(tmp_path):
+    link = tmp_path / "usb-Razer_Inc_Razer_Kiyo_V2_X-video-index0"
+    assert camera_mod.usb_camera_name(str(link)) == "Razer Inc Razer Kiyo V2 X"
+
+
 def test_ffmpeg_binary_env_hook(ffmpeg, monkeypatch):
     monkeypatch.setenv("PIPLAYER_CAMERA_FFMPEG", "/tmp/fake-ffmpeg")
     grab_jpeg("rtsp://x")

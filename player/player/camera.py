@@ -1,10 +1,13 @@
 """Room camera: grab one JPEG from the RTSP stream with ffmpeg every N seconds
 and upload it to the CMS (POST /api/camera/<device_id>, like screenshots.py).
+grab_jpeg also reads a USB webcam plugged into the Pi (find_usb_camera), which
+the Map session uses for its calibration (mapping.py).
 
 Runs in its own daemon thread so a hung camera never blocks the sync loop;
 one capture is in flight at a time. Failures are logged at most once per
 LOG_EVERY_SECONDS and surfaced to the console as `error` (sent up as the
 camera_error sync param by the daemon)."""
+import glob
 import io
 import logging
 import os
@@ -24,9 +27,40 @@ MAX_JPEG_BYTES = 2 * 1024 * 1024
 ERROR_MAX_LEN = 200
 LOG_EVERY_SECONDS = 600
 
+# A USB webcam (UVC) plugged into the Pi: udev names its picture node in /dev/v4l/by-id, the same path
+# whichever socket it is in and whichever /dev/videoN it got (index1 is its metadata node). The Pi's own
+# codec and ISP nodes are not USB, so they never match.
+USB_CAMERA_GLOB = "/dev/v4l/by-id/usb-*-video-index0"
+# Asked of the webcam: MJPEG, which carries full size over USB 2 (raw YUYV manages 1080p a few frames a
+# second), at this size or the nearest the driver has.
+USB_CAMERA_SIZE = "1920x1080"
+# A webcam's first frames after it is opened can be badly exposed while its auto exposure settles: the
+# frames of the first USB_WARMUP_SECONDS are dropped, so the one kept is exposed for what the camera sees.
+# ponytail: one open per grab plus a fixed warm-up (about 1.5 s a frame); keep the device open, or lock
+# its exposure with v4l2-ctl during a calibration, if real calibrations come out slow or noisy.
+USB_WARMUP_SECONDS = 1.0
+
 
 class CameraError(Exception):
     pass
+
+
+def find_usb_camera(pattern: str = USB_CAMERA_GLOB) -> str:
+    """The picture node of the USB webcam plugged in (the first by name if there are more), "" for none."""
+    found = sorted(glob.glob(pattern))
+    return found[0] if found else ""
+
+
+def usb_camera_name(path: str) -> str:
+    """What the webcam calls itself (the kernel's name for its node), else its by-id name; at most 60
+    characters, for the console's Map page."""
+    try:
+        node = os.path.basename(os.path.realpath(path))
+        with open(f"/sys/class/video4linux/{node}/name") as f:
+            name = f.read().strip()
+    except OSError:
+        name = ""
+    return (name or os.path.basename(path).removeprefix("usb-").removesuffix("-video-index0").replace("_", " "))[:60]
 
 
 def grab_jpeg(rtsp_url: str, fast: bool = False) -> bytes:
@@ -34,7 +68,9 @@ def grab_jpeg(rtsp_url: str, fast: bool = False) -> bytes:
     PIPLAYER_CAMERA_* test hooks). `fast` skips ffmpeg's stream probing, as the
     Wyze bridge's own snapshots do: by default ffmpeg reads about 20 frames to
     learn the frame rate and then hands back the first of them, a second old.
-    Only for a stream that describes itself up front (the bridge's does)."""
+    Only for a stream that describes itself up front (the bridge's does).
+    A /dev path is a USB webcam (find_usb_camera): read through V4L2, `fast`
+    does not apply."""
     snapshot_file = os.environ.get("PIPLAYER_CAMERA_SNAPSHOT_FILE")
     if snapshot_file:
         try:
@@ -45,11 +81,15 @@ def grab_jpeg(rtsp_url: str, fast: bool = False) -> bytes:
     else:
         ffmpeg = os.environ.get("PIPLAYER_CAMERA_FFMPEG") or "ffmpeg"
         cmd = [ffmpeg, "-nostdin", "-loglevel", "error"]
-        if fast:
-            cmd += ["-analyzeduration", "0", "-probesize", "32"]
-        if rtsp_url.lower().startswith("rtsp://"):
-            cmd += ["-rtsp_transport", "tcp"]      # ffmpeg rejects the option on non-RTSP inputs
-        cmd += ["-i", rtsp_url] + (["-map", "0:v:0"] if fast else [])
+        if rtsp_url.startswith("/dev/"):
+            cmd += ["-f", "v4l2", "-input_format", "mjpeg", "-video_size", USB_CAMERA_SIZE, "-i", rtsp_url,
+                    "-ss", f"{USB_WARMUP_SECONDS:g}"]
+        else:
+            if fast:
+                cmd += ["-analyzeduration", "0", "-probesize", "32"]
+            if rtsp_url.lower().startswith("rtsp://"):
+                cmd += ["-rtsp_transport", "tcp"]      # ffmpeg rejects the option on non-RTSP inputs
+            cmd += ["-i", rtsp_url] + (["-map", "0:v:0"] if fast else [])
         cmd += ["-frames:v", "1", "-q:v", "5", "-f", "image2", "-"]
         try:
             proc = subprocess.run(cmd, capture_output=True, timeout=CAPTURE_TIMEOUT_SECONDS)

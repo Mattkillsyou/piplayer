@@ -304,6 +304,7 @@ def test_a_fast_grab_skips_ffmpegs_probing_like_the_wyze_bridge(monkeypatch):
 
 
 def session(cfg, mpv, monkeypatch, camera=True, lag=1):
+    monkeypatch.setattr(mapping, "find_usb_camera", lambda: "")      # no webcam in this Pi's USB sockets
     console = Console(monkeypatch)
     cam = Camera(mpv, monkeypatch, lag) if camera else None
     s = mapping.MapSession(cfg, mapping.ProjectionMap(cfg), cam)
@@ -336,7 +337,7 @@ def test_a_calibration_shows_each_pattern_and_sends_the_camera_view_of_it(cfg, m
     assert states[1] == "calibrating 1/9" and states[-1] == "calibrating 9/9"
     s.step()
     assert console.polls[-1] == {"rev": 1, "state": "ready", "error": "", "w": 320, "h": 180,
-                                 "seq_kinds": ",".join(kinds)}
+                                 "seq_kinds": ",".join(kinds), "camera": ""}
 
 
 def test_a_new_calibration_request_or_a_stop_abandons_the_running_one(cfg, mpv, monkeypatch):
@@ -384,6 +385,20 @@ def test_live_frames_go_up_while_the_page_wants_them(cfg, mpv, monkeypatch):
     s.step()
     s._job.join(5)
     assert [(kind, seq) for kind, seq, _ in console.frames] == [("live", 1), ("live", 2)]
+
+
+def test_a_usb_webcam_plugged_into_the_pi_wins_over_the_room_camera_and_the_page_is_told(cfg, mpv, monkeypatch):
+    webcam = "/dev/v4l/by-id/usb-Razer_Inc_Razer_Kiyo_V2_X-video-index0"
+    s, console, cam = session(cfg, mpv, monkeypatch)
+    monkeypatch.setattr(mapping, "find_usb_camera", lambda: webcam)
+    monkeypatch.setattr(mapping, "usb_camera_name", lambda path: "Razer Kiyo V2 X" if path == webcam else "?")
+    grabs = []
+    monkeypatch.setattr(mapping, "grab_jpeg", lambda url, fast=False: grabs.append(url) or cam.grab(cam.rtsp_url, True))
+    console.answer["live"] = True
+    s.step()
+    s._job.join(5)
+    assert grabs == [webcam] and [kind for kind, _, _ in console.frames] == ["live"]
+    assert console.polls[-1]["camera"] == "USB webcam (Razer Kiyo V2 X)" and console.polls[-1]["error"] == ""
 
 
 def test_without_a_camera_the_page_is_told_so(cfg, mpv, monkeypatch):
