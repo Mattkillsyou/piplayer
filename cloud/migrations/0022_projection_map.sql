@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS map_sessions (
     pi_seen_at TEXT,
     pi_state TEXT,
     pi_error TEXT,
+    pi_camera TEXT,                                      -- a USB webcam plugged into the Pi, which it maps with: "USB webcam (<name>)"
     output_w INTEGER,
     output_h INTEGER,
     frames TEXT NOT NULL DEFAULT '{}',                   -- {"<kind>": {"seq": n, "at": "<datetime>", "bytes": n}}

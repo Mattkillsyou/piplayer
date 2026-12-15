@@ -67,8 +67,9 @@ ${device.map_supported === 0 ? alertBox("Map needs a Pi 4 or newer", "warn") : `
 
 // GET .../map/state, polled every second by the page: what the projector and its camera are and
 // what the session (if one is open) has from the Pi. `frames` lists the camera frames in R2 ({kind:
-// {seq, at, bytes}}; "warp" is this page's own note that a warp was saved in the session), and
-// `sequence` the kinds one calibration captures, once the Pi has said.
+// {seq, at, bytes}}; "warp" is this page's own note that a warp was saved in the session),
+// `sequence` the kinds one calibration captures, once the Pi has said, and `pi_camera` the USB
+// webcam the Pi maps with in place of `camera`, if one is plugged in.
 async function mapState(ctx) {
   auth.requireUser(ctx);
   const id = idParam(ctx.params.device_id, "device_id");
@@ -90,6 +91,7 @@ async function mapState(ctx) {
     pi_seen_at: session ? session.pi_seen_at : null,
     pi_state: session ? session.pi_state : null,
     pi_error: session ? session.pi_error : null,
+    pi_camera: session ? session.pi_camera : null,
     output: session && session.output_w && session.output_h ? { w: session.output_w, h: session.output_h } : null,
     frames: session ? parsed(session.frames, {}) : {},
     sequence: session ? parsed(session.sequence, null) : null,

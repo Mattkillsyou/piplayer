@@ -58,7 +58,7 @@ describe("migration 0022", () => {
     const cols = (await query("PRAGMA table_info(devices)")).map((c) => c.name);
     expect(cols).toEqual(expect.arrayContaining(["map_warp", "map_calibration", "map_supported"]));
     expect((await query("PRAGMA table_info(map_sessions)")).map((c) => c.name)).toEqual([
-      "device_id", "started_by", "expires_at", "rev", "calibrate_seq", "live", "pi_seen_at", "pi_state", "pi_error", "output_w", "output_h", "frames", "sequence"]);
+      "device_id", "started_by", "expires_at", "rev", "calibrate_seq", "live", "pi_seen_at", "pi_state", "pi_error", "pi_camera", "output_w", "output_h", "frames", "sequence"]);
     const d = await device("map-del");
     await openSession(d);
     expect(await session(d)).toMatchObject({ rev: 1, calibrate_seq: 0, live: 1, pi_seen_at: null, frames: "{}", sequence: null });
@@ -157,6 +157,7 @@ describe("GET /api/map/:device_id", () => {
     await query("UPDATE map_sessions SET rev = 3, calibrate_seq = 2, live = 0 WHERE device_id = ?", dev.id);
     const res = await poll(dev, {
       rev: "2", state: ` calibrating ${"s".repeat(300)}`, error: "e".repeat(300), w: "1920", h: "1080", seq_kinds: SEQ.join(","),
+      camera: "USB webcam (Razer Kiyo V2 X)",
     });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ active: true, rev: 3, warp: WARP, calibrate_seq: 2, calibrated: false, live: false, poll_ms: 400 });
@@ -165,11 +166,12 @@ describe("GET /api/map/:device_id", () => {
     expect(row.pi_state.startsWith("calibrating sss")).toBe(true);
     expect([row.pi_state.length, row.pi_error.length, row.output_w, row.output_h]).toEqual([200, 200, 1920, 1080]);
     expect(JSON.parse(row.sequence)).toEqual(SEQ);
+    expect(row.pi_camera).toBe("USB webcam (Razer Kiyo V2 X)");
     // an empty error clears it; a size out of range, not whole, or only half there keeps the last one
     for (const size of [{ w: "0", h: "720" }, { w: "16385", h: "720" }, { w: "1280.5", h: "720" }, { w: "1280" }, { w: "x", h: "y" }]) {
       await poll(dev, { state: "live", error: "", ...size });
       row = await session(dev);
-      expect([row.pi_state, row.pi_error, row.output_w, row.output_h], JSON.stringify(size)).toEqual(["live", null, 1920, 1080]);
+      expect([row.pi_state, row.pi_error, row.pi_camera, row.output_w, row.output_h], JSON.stringify(size)).toEqual(["live", null, null, 1920, 1080]);
     }
     await poll(dev, { w: "16384", h: "1" }); // no state at all clears it too
     row = await session(dev);

@@ -299,9 +299,10 @@ async function uploadCamera(ctx) {
 // Projection mapping (migration 0022; player/player/mapping.py). While the Map page has a session
 // open the Pi polls this every poll_ms, reporting what it is doing: state and error (capped like
 // the sync's strings, empty or absent clears them), its output size in pixels (w and h together,
-// 1-16384) and seq_kinds, the frame kinds one calibration captures in order (stored as the
-// session's sequence, so the Map page knows when one is complete); a size or list that does not
-// pass keeps the last one. The answer is what it should do: the warp (the one the manifest sends),
+// 1-16384), seq_kinds, the frame kinds one calibration captures in order (stored as the
+// session's sequence, so the Map page knows when one is complete; a size or list that does not
+// pass keeps the last one) and camera, the USB webcam plugged into the Pi, which it maps with in
+// place of the room camera ("USB webcam (<name>)"; empty or absent = none). The answer is what it should do: the warp (the one the manifest sends),
 // rev (up on every change it must act on), calibrate_seq (a new one = show the calibration
 // patterns and upload a frame of each), calibrated (every frame of that calibrate_seq is in: a new
 // session thread, after a Wi-Fi drop or a restart, does not show the patterns again) and live
@@ -344,11 +345,11 @@ async function mapPoll(ctx) {
   // the rev of a save with the warp that save replaced, and a Pi that waits for the next rev would
   // keep showing the old one.
   const session = await db.first(ctx.env,
-    `UPDATE map_sessions SET pi_seen_at = datetime('now'), pi_state = ?, pi_error = ?,
+    `UPDATE map_sessions SET pi_seen_at = datetime('now'), pi_state = ?, pi_error = ?, pi_camera = ?,
         output_w = COALESCE(?, output_w), output_h = COALESCE(?, output_h), sequence = COALESCE(?, sequence)
       WHERE device_id = ? AND expires_at > datetime('now')
       RETURNING rev, calibrate_seq, live, frames, sequence, (SELECT map_warp FROM devices WHERE id = ?) AS map_warp`,
-    text("state"), text("error"), w && h ? w : null, w && h ? h : null, sequence, device.id, device.id);
+    text("state"), text("error"), text("camera"), w && h ? w : null, w && h ? h : null, sequence, device.id, device.id);
   if (!session) return json({ active: false, warp: storedWarp(device.map_warp) });
   return json({
     active: true, rev: session.rev, warp: storedWarp(session.map_warp), calibrate_seq: session.calibrate_seq,

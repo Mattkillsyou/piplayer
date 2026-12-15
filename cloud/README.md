@@ -457,7 +457,9 @@ Rename form per device (editor+); the flasher's name is otherwise only changed b
   polls `GET /api/map/{device_id}` every 400 ms and uploads camera frames with
   `POST /api/map/{device_id}/frame` (R2 `map/<device_id>/<kind>.jpg`, served `no-store`): a live
   one every 1.5 s or so, and on Calibrate one of each pattern it shows (the numbered grid, all
-  white, all black, then the Gray-code stripes numbering every 40 px column and row). A 5-minute
+  white, all black, then the Gray-code stripes numbering every 40 px column and row). The frames
+  come from a USB webcam plugged into the Pi when there is one (no setting; the Map page names it),
+  else from its room camera. A 5-minute
   session costs the Pi's side about a thousand requests and as many D1 row writes; an hour of one,
   with the page's own requests, about 13,000 of the 100,000 requests a day Workers Free allows. So
   a Map tab keeps the session going only while it is on show and someone has touched it in the

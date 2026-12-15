@@ -114,17 +114,18 @@ describe("GET .../map/state", () => {
     let s = await state(r.editor, dev);
     expect(s).toMatchObject({
       supported: null, online: false, camera: { source: "none", configured: false }, active: false, expires_at: null,
-      pi_seen_at: null, output: null, frames: {}, sequence: null, warp: null, calibration: null, calibrate_seq: null, rev: null,
+      pi_seen_at: null, pi_camera: null, output: null, frames: {}, sequence: null, warp: null, calibration: null, calibrate_seq: null, rev: null,
     });
     expect(s.now).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     await query("UPDATE devices SET map_supported = 1, last_seen_at = datetime('now'), map_warp = ?, map_calibration = ?, camera_source = 'rtsp', camera_rtsp_url = 'v1:x' WHERE id = ?",
       JSON.stringify(WARP), JSON.stringify({ pairs: [[1, 2, 3, 4]] }), dev.id);
     await postJson(r.editor, url(dev, "/start"), {});
-    await query(`UPDATE map_sessions SET pi_seen_at = datetime('now'), pi_state = 'calibrating 3/14', output_w = 1920, output_h = 1080,
+    await query(`UPDATE map_sessions SET pi_seen_at = datetime('now'), pi_state = 'calibrating 3/14', pi_camera = 'USB webcam (Razer Kiyo V2 X)', output_w = 1920, output_h = 1080,
       sequence = ?, frames = '{"grid": {"seq": 1, "at": "2026-11-24 10:00:00", "bytes": 5}}' WHERE device_id = ?`, JSON.stringify(SEQ), dev.id);
     s = await state(r.editor, dev);
     expect(s).toMatchObject({
       supported: true, online: true, camera: { source: "rtsp", configured: true }, active: true, pi_state: "calibrating 3/14",
+      pi_camera: "USB webcam (Razer Kiyo V2 X)",
       output: { w: 1920, h: 1080 }, frames: { grid: { seq: 1, at: "2026-11-24 10:00:00", bytes: 5 } }, sequence: SEQ,
       warp: WARP, calibration: { pairs: [[1, 2, 3, 4]] }, calibrate_seq: 0, rev: 1,
     });

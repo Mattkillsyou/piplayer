@@ -105,7 +105,8 @@ function status() {
   show("pi", s.active && s.pi_error ? s.pi_error
     : s.active && s.pi_seen_at ? `seen ${ago(s.pi_seen_at)}${s.pi_state ? ` · ${s.pi_state}` : ""}`
       : !s.online ? "offline" : s.active ? "not polling yet" : "online");
-  show("camera", `${s.camera.source}${s.camera.source !== "none" && !s.camera.configured ? " · not set up" : ""}`);
+  show("camera", s.active && s.pi_camera ? s.pi_camera
+    : `${s.camera.source}${s.camera.source !== "none" && !s.camera.configured ? " · not set up" : ""}`);
   if (waitFor === null && !decoding) show("calibration", mesh.length ? `${cal.pairs.length} points` : "none");
   show("warp", warpNote || (busy || pending ? "saving" : s.warp ? "saved" : "full frame"));
   root.querySelector('[data-show="empty"]').hidden = !img.hidden || Boolean(cal);
