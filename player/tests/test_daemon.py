@@ -819,6 +819,24 @@ def test_status_reports_the_decode_mode_and_how_fast_it_is_really_playing(cfg, c
     run_cycle(cfg, client, state)
     assert "decode_mode" not in cms.sync_calls[-1] and cms.sync_calls[-1]["play_rate"] == "1.0"
 
+    # A file shorter than the gap between two readings can come round ahead of where it was: Living Room's
+    # 26 s loop at real speed, read 30 s apart, moved 4 s and read as 0.13x. Such a file gets no rate.
+    clock[0] += 30.0
+    mpv.props.update({"duration": 26.0, "time-pos": 10.0})
+    run_cycle(cfg, client, state)
+    clock[0] += 30.0
+    mpv.props["time-pos"] = 14.0                # once round the loop and 4 s on
+    run_cycle(cfg, client, state)
+    assert "play_rate" not in cms.sync_calls[-1]
+    clock[0] += 30.0
+    mpv.props.update({"duration": 600.0, "time-pos": 18.0})    # the 26 s file ended, a long film began 18 s ago
+    run_cycle(cfg, client, state)
+    assert "play_rate" not in cms.sync_calls[-1]
+    clock[0] += 30.0
+    mpv.props["time-pos"] = 33.0                # the long film at half speed is still caught
+    run_cycle(cfg, client, state)
+    assert cms.sync_calls[-1]["play_rate"] == "0.5"
+
 
 def test_the_website_can_choose_the_decoder_and_take_the_choice_back(cfg, cms, mpv, client, monkeypatch, tmp_path):
     """manifest "mpv": {"hwdec": ...} (per device, on the website) is applied once when it changes, the

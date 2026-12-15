@@ -267,13 +267,20 @@ def _play_rate(mpv: MpvClient, state) -> float | None:
     counts decoded timestamps, so it reads a healthy 30 fps even while the picture
     crawls; this is the number that says the picture crawls."""
     pos, now = mpv.get_property("time-pos"), time.monotonic()
-    last, state.last_time_pos = state.last_time_pos, (pos, now) if isinstance(pos, (int, float)) else None
+    last = state.last_time_pos
+    state.last_time_pos = (pos, now, mpv.get_property("duration")) if isinstance(pos, (int, float)) else None
     if last is None or not isinstance(pos, (int, float)):
         return None
-    was, then = last
+    was, then, length = last
     moved, elapsed = pos - was, now - then
     # a file that ended, looped or was skipped moved backwards or jumped: no answer this time
     if elapsed < 1 or moved <= 0 or moved > elapsed * 1.5:
+        return None
+    # A file no longer than that (1.5x the gap) can end and come round ahead of where it was: a 26 s loop
+    # read 30 s apart moved 4 s and read as 0.13x. The length is the earlier reading's: that file is the one
+    # that would have ended, and the next one can be any length.
+    # ponytail: such a file never gets a rate; two readings a second apart within one cycle would give it one
+    if isinstance(length, (int, float)) and length <= elapsed * 1.5:
         return None
     return round(moved / elapsed, 2)
 
@@ -313,7 +320,7 @@ class PlayerState:
     backoff: int = 30
     force_verify: bool = False
     last_full_verify: float = field(default_factory=time.monotonic)
-    last_time_pos: tuple[float, float] | None = None   # (mpv time-pos, monotonic) of the last cycle: _play_rate
+    last_time_pos: tuple[float, float, float | None] | None = None   # (time-pos, monotonic, duration): _play_rate
     last_drops: tuple[int, float] | None = None        # (mpv drop counters, monotonic) of the last cycle: _drop_rate
     hwdec_override: str | None = None                  # the manifest hwdec last applied to this mpv (None: default)
     profile_override: str | None = None                # the manifest render profile last applied (None: mpv's defaults)
