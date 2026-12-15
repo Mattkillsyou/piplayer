@@ -13,10 +13,12 @@ a KB for a usual warp (50 KB at most), so a minute of dragging corners costs mpv
 (not measured on a Pi). mpv 0.36 and newer would also keep a compiled copy of each on the SD card for good;
 install-player.sh switches that cache off in board.conf (an mpv already running cannot turn it off).
 
-Calibration shows a numbered grid, white, black and Gray-code stripes with overlay-add, which mpv draws
-after the shader: they are always raw projector pixels, whatever warp is on. The camera's view of each
-goes to the console, where the browser decodes the stripes, numbers the grid crossings and builds the
-camera -> projector mesh the operator drags the corners on. The camera is a USB webcam plugged into the Pi
+Calibration shows a numbered grid, white, black, Gray-code stripes and phase-shifted fringes with
+overlay-add, which mpv draws after the shader: they are always raw projector pixels, whatever warp is on.
+The camera's view of each goes to the console, where the browser decodes the stripes and fringes into the
+projector pixel each camera pixel sees and builds the camera -> projector mesh the operator drags the
+corners on (a calibration from a Pi without the fringes is read from the grid's crossings; a console from before
+them refuses their frames, so the console is updated first). The camera is a USB webcam plugged into the Pi
 when there is one (plugged in for this, so it wins over the room camera), else the room camera's stream."""
 import hashlib
 import io
@@ -54,6 +56,16 @@ UNIT = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))    # the picture's TL, T
 MINOR, MAJOR = 40, 200
 MINOR_GREY = 150
 LABEL_SIZE = 26
+# Each side's Gray code also gets its next bit on its own (hx, hy): stripes MINOR pixels wide whose edges
+# fall in the middle of every MINOR-pixel cell, so a camera pixel on a cell's edge, which may read the cell
+# stripes of either cell, still learns which cell it is in.
+# Then PHASE_STEPS fringes a side: a cosine across the columns (then the rows) with a period of MINOR
+# pixels, moved on a PHASE_STEPS-th of a period each time. Together they say where in its MINOR-pixel cell
+# each camera pixel looks, to a fraction of a projector pixel; eight steps keep the projector's and the
+# camera's gamma out of it up to its 6th harmonic. They go up in PHASE_ORDER, so each moves a quarter
+# period or more from the one before and the camera clearly sees it change.
+PHASE_STEPS = 8
+PHASE_ORDER = (0, 4, 2, 6, 1, 5, 3, 7)
 # mpv draws overlay-add images in id order, the last on top: the pattern takes the top id, so a NOW PLAYING or
 # a notice (StatusScreens, 62) that comes up during a calibration stays under it, out of the camera's view
 OVERLAY_ID = 63
@@ -341,15 +353,26 @@ def _cells(n: int) -> int:
 def sequence(w: int, h: int) -> list[str]:
     """The calibration patterns for a w x h output, in the order they go up: the numbered grid; white and
     black, which give every camera pixel its own threshold; then the Gray-code stripes, gx0 (the finest) up
-    to as many bits as number every MINOR-pixel column, then the rows (6 + 5 for 1920 x 1080)."""
-    return (["grid", "white", "black"] + [f"gx{b}" for b in range((_cells(w) - 1).bit_length())]
-            + [f"gy{b}" for b in range((_cells(h) - 1).bit_length())])
+    to as many bits as number every MINOR-pixel column and the half-cell bit hx, then the rows' (6 + 1
+    and 5 + 1 for 1920 x 1080); then the fringes, px<step> across the columns and py<step> down the rows,
+    each side in PHASE_ORDER."""
+    return (["grid", "white", "black"] + [f"gx{b}" for b in range((_cells(w) - 1).bit_length())] + ["hx"]
+            + [f"gy{b}" for b in range((_cells(h) - 1).bit_length())] + ["hy"]
+            + [f"px{k}" for k in PHASE_ORDER] + [f"py{k}" for k in PHASE_ORDER])
 
 
 def render_pattern(kind: str, w: int, h: int) -> Image.Image:
     """Calibration pattern `kind` (see sequence()) as a grey image at the output's own size. The grid is drawn
     exactly as for the first, manual mapping of the Living Room (23 Nov 2026), which the browser's crossing
     finder was built on: PIL draws a 2 px line at x over pixels x and x+1, a 4 px one over x-1 to x+2."""
+    if kind[:2] in ("px", "py"):
+        step, across = int(kind[2:]), kind[1] == "x"
+        n = w if across else h
+        # at each pixel's middle (i + 0.5), so phase 0 falls on every cell's first edge, where the browser
+        # counts from
+        line = bytes(round(127.5 + 127.5 * math.cos(2 * math.pi * ((i + 0.5) / MINOR - step / PHASE_STEPS)))
+                     for i in range(n))
+        return Image.frombytes("L", (n, 1) if across else (1, n), line).resize((w, h), Image.NEAREST)
     img = Image.new("L", (w, h), 255 if kind == "white" else 0)
     draw = ImageDraw.Draw(img)
     if kind == "grid":
@@ -375,6 +398,12 @@ def render_pattern(kind: str, w: int, h: int) -> Image.Image:
                 box = draw.textbbox((tx, ty), label, font=font)
                 draw.rectangle((box[0] - 4, box[1] - 3, box[2] + 4, box[3] + 3), fill=0)
                 draw.text((tx, ty), label, font=font, fill=255)
+    elif kind in ("hx", "hy"):
+        across, half = kind[1] == "x", MINOR // 2
+        for k in range(-(-(w if across else h) // half)):
+            if (k ^ (k >> 1)) & 1:                # bit 0 of the Gray code of half cell k
+                lo, hi = k * half, k * half + half - 1
+                draw.rectangle((lo, 0, hi, h - 1) if across else (0, lo, w - 1, hi), fill=255)
     elif kind[:2] in ("gx", "gy"):
         bit, across = int(kind[2:]), kind[1] == "x"
         for c in range(_cells(w if across else h)):

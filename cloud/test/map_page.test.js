@@ -4,6 +4,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { jsonRemove } from "../src/db.js";
 import * as media from "../src/media.js";
 import * as secrets from "../src/secrets.js";
 import worker from "../src/index.js";
@@ -156,7 +157,8 @@ describe("POST .../map/calibrate", () => {
   it("needs an open session; bumps calibrate_seq and rev and drops every frame but live", async () => {
     expect(await detail(await postJson(r.editor, url(dev, "/calibrate"), {}), 409)).toBe("No Map session is open for this projector");
     await postJson(r.editor, url(dev, "/start"), {});
-    const frames = Object.fromEntries(["live", "grid", "white", "black", "gx0", "gy7"].map((k) => [k, { seq: 0, at: "t", bytes: 1 }]));
+    // grid to py1 go in the inner json_remove, py2 to py7 in the outer one (db.jsonRemove)
+    const frames = Object.fromEntries(["live", "grid", "white", "black", "gx0", "gy7", "hx", "px3", "py1", "py2", "py7"].map((k) => [k, { seq: 0, at: "t", bytes: 1 }]));
     await query("UPDATE map_sessions SET frames = ? WHERE device_id = ?", JSON.stringify(frames), dev.id);
     const res = await postJson(r.editor, url(dev, "/calibrate"), {});
     expect(await res.json()).toEqual({ ok: true, calibrate_seq: 1 });
@@ -164,6 +166,22 @@ describe("POST .../map/calibrate", () => {
     expect([s.calibrate_seq, s.rev, JSON.parse(s.frames)]).toEqual([1, 2, { live: frames.live }]);
     expect((await audits("device_map_calibrate"))[0]).toMatchObject({ username: "ed", target_id: String(dev.id) });
   });
+});
+
+// D1 refuses a SQL function call with more than 32 arguments; local D1 does not, so count them.
+it("jsonRemove nests its calls to 32 arguments each and binds every path", () => {
+  const sql = jsonRemove("frames", media.MAP_FRAME_KINDS.length - 1), counts = [];
+  const open = [];
+  for (let k = 0; k < sql.length; k++) {
+    if (sql.startsWith("json_remove(", k)) open.push(1), (k += "json_remove(".length - 1);
+    else if (sql[k] === "(") open.push(0);
+    else if (sql[k] === "," && open.at(-1)) open[open.length - 1]++;
+    else if (sql[k] === ")") { const n = open.pop(); if (n) counts.push(n); }
+  }
+  expect(Math.max(...counts)).toBeLessThanOrEqual(32);
+  expect(counts.length).toBe(2);
+  expect(sql.split("?").length - 1).toBe(media.MAP_FRAME_KINDS.length - 1);
+  expect(jsonRemove("frames", 3)).toBe("json_remove(frames, ?, ?, ?)");
 });
 
 describe("POST .../map/warp", () => {

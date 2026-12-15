@@ -20,6 +20,7 @@ from player.status import StatusScreens
 QUAD = [[0.1, 0.05], [0.92, 0.12], [0.85, 0.95], [0.05, 0.88]]
 TRIANGLE = [[0.4, 0.4], [0.6, 0.4], [0.5, 0.6]]
 NOTCHED = [[0.7, 0.2], [0.8, 0.2], [0.8, 0.5], [0.75, 0.3], [0.7, 0.5]]     # concave: a notch from below
+FRINGES = [f"px{k}" for k in mapping.PHASE_ORDER] + [f"py{k}" for k in mapping.PHASE_ORDER]
 
 
 @pytest.fixture
@@ -204,8 +205,9 @@ def test_a_stopping_daemon_takes_the_pattern_down_at_once(cfg, mpv, client, monk
 
 def test_the_gray_code_numbers_every_40_px_column_and_row_of_a_1080p_output():
     kinds = mapping.sequence(1920, 1080)
-    assert kinds == ["grid", "white", "black"] + [f"gx{b}" for b in range(6)] + [f"gy{b}" for b in range(5)]
-    patterns = {k: mapping.render_pattern(k, 1920, 1080) for k in kinds}
+    assert kinds == (["grid", "white", "black"] + [f"gx{b}" for b in range(6)] + ["hx"] + [f"gy{b}" for b in range(5)]
+                     + ["hy"] + FRINGES)
+    patterns = {k: mapping.render_pattern(k, 1920, 1080) for k in kinds if k[0] != "p"}
 
     def cell(axis, n, bits):
         xy = (n, 7) if axis == "x" else (7, n)
@@ -218,7 +220,49 @@ def test_the_gray_code_numbers_every_40_px_column_and_row_of_a_1080p_output():
 
     assert [cell("x", x, 6) for x in range(1920)] == [x // 40 for x in range(1920)]
     assert [cell("y", y, 5) for y in range(1080)] == [y // 40 for y in range(1080)]
+
+    # hx / hy with the cell stripes number the 20 px half cells (map-grid.js decodePhase), so
+    # (half + 1) // 2 changes only in the middle of a cell
+    def half(axis, n, bits):
+        xy = (n, 7) if axis == "x" else (7, n)
+        code = (sum((patterns[f"g{axis}{b}"].getpixel(xy) == 255) << b for b in range(bits)) << 1
+                | (patterns[f"h{axis}"].getpixel(xy) == 255))
+        index = 0
+        while code:
+            index ^= code
+            code >>= 1
+        return index
+
+    assert [half("x", x, 6) for x in range(1920)] == [x // 20 for x in range(1920)]
+    assert [half("y", y, 5) for y in range(1080)] == [y // 20 for y in range(1080)]
+    assert [(half("x", x, 6) + 1) // 2 for x in range(1920)] == [(x + 20) // 40 for x in range(1920)]
     assert patterns["white"].getextrema() == (255, 255) and patterns["black"].getextrema() == (0, 0)
+
+
+def test_the_fringes_say_where_in_its_40_px_cell_each_pixel_is():
+    """Each pixel's place in its cell, read back from the eight fringes the way the browser reads them
+    (map-grid.js decodePhase), is the pixel's middle to well under a tenth of a pixel (the 8-bit grey
+    levels' rounding), across the columns and down the rows; and every fringe moves a quarter period or
+    more from the one before it."""
+    w, h, n = 1920, 1080, mapping.PHASE_STEPS
+    for axis, size in (("x", w), ("y", h)):
+        fringes = {k: mapping.render_pattern(f"p{axis}{k}", w, h) for k in range(n)}
+        assert all(f.size == (w, h) for f in fringes.values())
+        for at in range(size):
+            xy = (at, 500) if axis == "x" else (700, at)
+            v = [fringes[k].getpixel(xy) for k in range(n)]
+            s = sum(v[k] * math.sin(2 * math.pi * k / n) for k in range(n))
+            c = sum(v[k] * math.cos(2 * math.pi * k / n) for k in range(n))
+            place = (math.atan2(s, c) / (2 * math.pi)) % 1 * mapping.MINOR
+            want = (at + 0.5) % mapping.MINOR
+            assert min(abs(place - want), mapping.MINOR - abs(place - want)) < 0.05, (axis, at)
+        assert fringes[0].getpixel((0, 0)) == round(127.5 + 127.5 * math.cos(math.pi / 40))
+        # one value along each line: the columns' fringes do not change down a column, the rows' across a row
+        line = fringes[3].crop((5, 0, 6, h) if axis == "x" else (0, 5, w, 6))
+        assert line.getextrema()[0] == line.getextrema()[1]
+    order = list(mapping.PHASE_ORDER)
+    assert sorted(order) == list(range(n))
+    assert all(min((a - b) % n, (b - a) % n) >= n // 4 for a, b in zip(order, order[1:]))
 
 
 def test_the_grid_has_grey_minor_lines_white_major_lines_and_labelled_crossings():
@@ -322,7 +366,7 @@ def test_a_calibration_shows_each_pattern_and_sends_the_camera_view_of_it(cfg, m
     assert s.step() == 0.4
     s._job.join(30)
     kinds = mapping.sequence(320, 180)
-    assert kinds == ["grid", "white", "black", "gx0", "gx1", "gx2", "gy0", "gy1", "gy2"]
+    assert kinds == ["grid", "white", "black", "gx0", "gx1", "gx2", "hx", "gy0", "gy1", "gy2", "hy"] + FRINGES
     assert [(kind, seq) for kind, seq, _ in console.frames] == [(kind, 1) for kind in kinds]
     assert s.errors["calibration"] == ""
     # each frame is its own pattern at full exposure: never the one before it, never a dim one
@@ -334,7 +378,7 @@ def test_a_calibration_shows_each_pattern_and_sends_the_camera_view_of_it(cfg, m
     assert mapping.OVERLAY_ID > StatusScreens.OVERLAY_ID      # mpv draws by id: a NOW PLAYING stays under it
     assert set(Path(adds[-1][4]).read_bytes()[3::4]) == {255}                     # opaque
     assert mpv.overlays[-1] == ["overlay-remove", 63]
-    assert states[1] == "calibrating 1/9" and states[-1] == "calibrating 9/9"
+    assert states[1] == "calibrating 1/27" and states[-1] == "calibrating 27/27"
     s.step()
     assert console.polls[-1] == {"rev": 1, "state": "ready", "error": "", "w": 320, "h": 180,
                                  "seq_kinds": ",".join(kinds), "camera": ""}
@@ -343,7 +387,7 @@ def test_a_calibration_shows_each_pattern_and_sends_the_camera_view_of_it(cfg, m
 def test_a_new_calibration_request_or_a_stop_abandons_the_running_one(cfg, mpv, monkeypatch):
     s, console, cam = session(cfg, mpv, monkeypatch)
     console.answer["calibrate_seq"] = 1
-    white = "calibrating 2/9"
+    white = "calibrating 2/27"
     cam.on_grab = lambda n: s.state == white and setattr(s, "_wanted", 2)     # a poll meanwhile: Calibrate again
     s.step()
     s._job.join(30)

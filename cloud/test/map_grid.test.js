@@ -1,20 +1,27 @@
 // public/map-grid.js, the Map page's camera maths, on synthetic camera frames: the Pi's calibration
-// patterns (the numbered grid with its labels, white, black and the Gray-code stripes) traced through
-// a surface homography and a wide-angle (barrel) lens, then room light, the camera's blur, noise and
-// an exposure that moves a little between frames, as the Pi's Wyze camera would see them. Each
-// scenario decodes the stripes, finds and numbers the crossings, builds the mesh and checks it
-// against the known geometry.
+// patterns (the numbered grid with its labels, white, black, the Gray-code stripes and the fringes)
+// traced through a surface homography and a wide-angle (barrel) lens, then room light, the camera's
+// blur, noise and an exposure that moves a little between frames, as the Pi's Wyze camera would see
+// them. Each scenario decodes the stripes, finds and numbers the crossings (or fits the fringes'
+// lattice), builds the mesh and checks it against the known geometry.
 import { describe, expect, it } from "vitest";
 import {
-  apply, calibrate, camToProj, CELL, decodeCells, findCrossings, fitHomography, grayCode, grayDecode, invert, labelCrossings,
-  lineAt, projToCam,
+  apply, buildMesh, calibrate, camToProj, CELL, decodeCells, decodePhase, findCrossings, fitHomography, grayCode, grayDecode, invert,
+  keptCalibration, keptPairs, labelCrossings, latticePairs, latticeStep, lineAt, packLattice, projToCam, unpackLattice,
 } from "../public/map-grid.js";
 
 const PW = 1920, PH = 1080;                                  // projector output
 const CW = 1280, CH = 720;                                   // camera frame (the Wyze sends 1920 x 1080: this is the harder case)
 const COLS = Math.ceil(PW / CELL), ROWS = Math.ceil(PH / CELL);
 const NX = Math.ceil(Math.log2(COLS)), NY = Math.ceil(Math.log2(ROWS));
-const KINDS = ["grid", "white", "black", ...Array.from({ length: NX }, (_, b) => `gx${b}`), ...Array.from({ length: NY }, (_, b) => `gy${b}`)];
+const STEPS = 8;                                             // fringes a side (mapping.py PHASE_STEPS)
+const KINDS = ["grid", "white", "black", ...Array.from({ length: NX }, (_, b) => `gx${b}`), ...Array.from({ length: NY }, (_, b) => `gy${b}`),
+  "hx", "hy", ...Array.from({ length: STEPS }, (_, k) => `px${k}`), ...Array.from({ length: STEPS }, (_, k) => `py${k}`)];
+// The fringes as mapping.py draws them: per projector pixel x, round(127.5 + 127.5 cos(2 pi ((x + 0.5)
+// / 40 - k / 8))), as a share of white.
+const fringe = (size) => Array.from({ length: STEPS }, (_, k) => Float32Array.from({ length: size },
+  (_, x) => Math.round(127.5 + 127.5 * Math.cos(2 * Math.PI * ((x + 0.5) / CELL - k / STEPS))) / 255));
+const FRINGE_X = fringe(PW), FRINGE_Y = fringe(PH);
 
 function seeded(seed) {
   let s = seed >>> 0;
@@ -92,8 +99,9 @@ function undistort([x, y], k1) {
 // whose light lands there and how bright that surface comes out ({p, gain}), or null where no
 // projector light arrives. 4 x 4 samples a pixel (a 2 px line is under one camera pixel high), a
 // [1 4 6 4 1] blur (the lens and the JPEGs: a pixel's worth either way), room light from the left,
-// noise, and each frame's own exposure (the camera's auto exposure). -> {kind: image}
-function shoot(see, k1, rnd, { ambient = 45, light = 150, noise = 3 } = {}) {
+// noise, each frame's own exposure (the camera's auto exposure) and the camera's response curve
+// (`gamma`: 255 (light / 255) ^ gamma). -> {kind: image}
+function shoot(see, k1, rnd, { ambient = 45, light = 150, noise = 3, gamma = 1 } = {}) {
   const N = 4;
   // ideal points of the pixel corners, interpolated for the samples (the lens is smooth)
   const ux = new Float32Array((CW + 1) * (CH + 1)), uy = new Float32Array((CW + 1) * (CH + 1));
@@ -105,7 +113,9 @@ function shoot(see, k1, rnd, { ambient = 45, light = 150, noise = 3 } = {}) {
     }
   }
   const lit = KINDS.map(() => new Float32Array(CW * CH));
-  const [G, WH, , ...BITS] = lit;
+  const [G, WH, , ...REST] = lit;
+  const BITS = REST.slice(0, NX + NY), [HX, HY] = REST.slice(NX + NY, NX + NY + 2);
+  const PX = REST.slice(NX + NY + 2, NX + NY + 2 + STEPS), PY = REST.slice(NX + NY + 2 + STEPS);
   for (let y = 0; y < CH; y++) {
     for (let x = 0; x < CW; x++) {
       const i00 = y * (CW + 1) + x, i10 = i00 + 1, i01 = i00 + CW + 1, i11 = i01 + 1, o = y * CW + x;
@@ -123,6 +133,13 @@ function shoot(see, k1, rnd, { ambient = 45, light = 150, noise = 3 } = {}) {
           const col = grayCode(Math.floor(X / CELL)), row = grayCode(Math.floor(Y / CELL));
           for (let b = 0; b < NX; b++) if ((col >> b) & 1) BITS[b][o] += g;
           for (let b = 0; b < NY; b++) if ((row >> b) & 1) BITS[NX + b][o] += g;
+          const px = Math.floor(X), py = Math.floor(Y);
+          if (grayCode(Math.floor(X / (CELL / 2))) & 1) HX[o] += g;
+          if (grayCode(Math.floor(Y / (CELL / 2))) & 1) HY[o] += g;
+          for (let k = 0; k < STEPS; k++) {
+            PX[k][o] += g * FRINGE_X[k][px];
+            PY[k][o] += g * FRINGE_Y[k][py];
+          }
         }
       }
     }
@@ -152,7 +169,7 @@ function shoot(see, k1, rnd, { ambient = 45, light = 150, noise = 3 } = {}) {
         let s = 0;
         for (let d = -2; d <= 2; d++) s += rowsBlur[Math.min(CH - 1, Math.max(0, y + d)) * CW + x] * K[d + 2];
         const gauss = Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
-        data[y * CW + x] = Math.round((s / 16) * exposure + noise * gauss);
+        data[y * CW + x] = Math.round(255 * (Math.max(0, (s / 16) * exposure) / 255) ** gamma + noise * gauss);
       }
     }
     frames[kind] = { w: CW, h: CH, data };
@@ -160,10 +177,40 @@ function shoot(see, k1, rnd, { ambient = 45, light = 150, noise = 3 } = {}) {
   return frames;
 }
 
-// The pictures as public/map.js hands them over: the stripe frames as gx / gy lists.
-const calibrated = (frames) => calibrate({ ...frames, gx: KINDS.filter((k) => k.startsWith("gx")).map((k) => frames[k]), gy: KINDS.filter((k) => k.startsWith("gy")).map((k) => frames[k]) }, { w: PW, h: PH });
+// The pictures as public/map.js hands them over: the stripe frames as gx / gy lists, and for a Pi
+// with fringes (`fringed`) the fringes as px / py lists.
+const listed = (frames, axis) => KINDS.filter((k) => k.startsWith(axis)).map((k) => frames[k]);
+const calibrated = (frames) => calibrate({ ...frames, gx: listed(frames, "gx"), gy: listed(frames, "gy") }, { w: PW, h: PH });
+const withFringes = (frames) => ({ ...frames, gx: listed(frames, "gx"), gy: listed(frames, "gy"), px: listed(frames, "px"), py: listed(frames, "py") });
+const fringed = (frames) => calibrate(withFringes(frames), { w: PW, h: PH });
 
 const err = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+// A wall and a step in front of it: the projector's rows from 770 down, between x 510 and 1390,
+// land on the step's face, which the camera (above the projector) sees lower and bigger than the
+// wall would be, so the step's top edge leaves a band of wall the projector cannot reach and its
+// sides hide a little of the wall. No cell of a mesh may join the two surfaces, and each maps on
+// its own.
+function stepScene() {
+  const k1 = -0.2;
+  const Hw = homography([[0.22, 0.25], [0.76, 0.3], [0.74, 0.78], [0.2, 0.72]]);
+  const c = apply(Hw, [950, 925]);
+  // the step's face: 6% bigger about its middle and 7 camera px lower than the wall would be there
+  const Hs = mulH([1.06, 0, -0.06 * c[0], 0, 1.06, 7 - 0.06 * c[1], 0, 0, 1], Hw);
+  const Hsi = invert(Hs), Hwi = invert(Hw);
+  const onStep = ([X, Y]) => X >= 510 && X < 1390 && Y >= 770;
+  const see = (q) => {
+    const s = apply(Hsi, q);
+    if (onStep(s)) return { p: s, gain: 1.15 };
+    const w = apply(Hwi, q);
+    return onStep(w) ? null : { p: w, gain: 1 }; // the wall behind the step: in its shadow
+  };
+  return { see, truth: (p) => distort(apply(onStep(p) ? Hs : Hw, p), k1), onStep, k1 };
+}
+function mulH(A, B) {
+  const C = new Array(9).fill(0);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) C[3 * i + j] += A[3 * i + k] * B[3 * k + j];
+  return C;
+}
 // where the projector's frame corners land in the camera (ideal, before the lens), as fractions of
 // the camera frame, in projector order TL, TR, BR, BL
 const homography = (quad) => fitHomography([[0, 0], [PW, 0], [PW, PH], [0, PH]], quad.map(([x, y]) => [x * CW, y * CH]));
@@ -211,26 +258,8 @@ describe("numbered grid + Gray code on synthetic camera frames", () => {
     });
   }
 
-  // A wall and a step in front of it: the projector's rows from 770 down, between x 510 and 1390,
-  // land on the step's face, which the camera (above the projector) sees lower and bigger than the
-  // wall would be, so the step's top edge leaves a band of wall the projector cannot reach and its
-  // sides hide a little of the wall. No cell of the mesh may join the two surfaces, and each maps
-  // on its own.
   it("a wall and a step: no cell bridges the two, and each maps right", () => {
-    const k1 = -0.2;
-    const Hw = homography([[0.22, 0.25], [0.76, 0.3], [0.74, 0.78], [0.2, 0.72]]);
-    const c = apply(Hw, [950, 925]);
-    // the step's face: 6% bigger about its middle and 7 camera px lower than the wall would be there
-    const Hs = mulH([1.06, 0, -0.06 * c[0], 0, 1.06, 7 - 0.06 * c[1], 0, 0, 1], Hw);
-    const Hsi = invert(Hs), Hwi = invert(Hw);
-    const onStep = ([X, Y]) => X >= 510 && X < 1390 && Y >= 770;
-    const see = (q) => {
-      const s = apply(Hsi, q);
-      if (onStep(s)) return { p: s, gain: 1.15 };
-      const w = apply(Hwi, q);
-      return onStep(w) ? null : { p: w, gain: 1 }; // the wall behind the step: in its shadow
-    };
-    const truth = (p) => distort(apply(onStep(p) ? Hs : Hw, p), k1);
+    const { see, truth, onStep, k1 } = stepScene();
     const rnd = seeded(4242);
     const { pairs, mesh } = calibrated(shoot(see, k1, rnd));
     accurate(pairs, truth);
@@ -262,11 +291,202 @@ describe("numbered grid + Gray code on synthetic camera frames", () => {
   });
 });
 
-function mulH(A, B) {
-  const C = new Array(9).fill(0);
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) C[3 * i + j] += A[3 * i + k] * B[3 * k + j];
-  return C;
-}
+describe("fringes on synthetic camera frames", () => {
+  const WALL = [[0.22, 0.25], [0.76, 0.3], [0.74, 0.78], [0.2, 0.72]];
+  const CONTRASTY = { gamma: 0.7, noise: 5, light: 100 };
+  const scenes = new Map();
+  // one plane seen through a homography and the lens, rendered once for the tests that share it
+  const wall = (quad, k1, seed, opts) => {
+    const key = JSON.stringify([quad, k1, seed, opts]);
+    if (!scenes.has(key)) {
+      const H = homography(quad), Hi = invert(H);
+      scenes.set(key, { frames: shoot((c) => ({ p: apply(Hi, c), gain: 1 }), k1, seeded(seed), opts), truth: (p) => distort(apply(H, p), k1), Hi, k1 });
+    }
+    return scenes.get(key);
+  };
+  const I = PW / 20, J = PH / 20;
+
+  // Every lattice point a step or more in from the frame's edges found (where the camera sees the
+  // picture smaller than in its middle too) and none on them, each within `worst` camera px of where
+  // it really is and the typical one within 0.03; every cell between them; the mesh within 0.3
+  // projector px a step or more in from the frame's edges (0.1 camera px the other way), 0.6 (0.2)
+  // nearer them, carried on from the cells next to them, and 1.2 at the corners. The grid's
+  // crossings: 2 px (0.7), 5 (1.7) and 8 at the corners.
+  for (const [name, quad, k1, seed, opts, worst] of [
+    ["a wall, keystoned and turned a little", WALL, -0.2, 11, undefined, 0.1],
+    ["an upside-down camera", [[0.77, 0.76], [0.24, 0.78], [0.25, 0.27], [0.75, 0.25]], -0.25, 12, undefined, 0.1],
+    ["a mirrored camera (a Razer Kiyo's picture is)", [[0.76, 0.3], [0.22, 0.25], [0.2, 0.72], [0.74, 0.78]], -0.2, 14, undefined, 0.1],
+    ["a contrasty camera (gamma 0.7) with more noise and dimmer light", WALL, -0.2, 13, CONTRASTY, 0.15],
+    ["a camera off to the left, so the right edge looks smaller", [[0.15, 0.2], [0.8, 0.27], [0.8, 0.73], [0.15, 0.8]], -0.2, 15, undefined, 0.1],
+  ]) {
+    it(name, () => {
+      const { frames, truth } = wall(quad, k1, seed, opts);
+      const { pairs, mesh, step } = fringed(frames);
+      expect(step).toBe(20);
+      for (const p of pairs) expect(p.proj).toEqual([20 * p.i, 20 * p.j]);
+      const have = new Set(pairs.map((p) => p.i * 1000 + p.j));
+      for (let j = 1; j < J; j++) for (let i = 1; i < I; i++) if (!have.has(i * 1000 + j)) expect.fail(`point ${i},${j} missing`);
+      expect(pairs.length, "points on the frame's edges").toBe((I - 1) * (J - 1));
+      const e = pairs.map((p) => err(p.cam, truth(p.proj)));
+      e.forEach((x, k) => expect(x, `point ${pairs[k].i},${pairs[k].j}`).toBeLessThan(worst));
+      expect(e.sort((a, b) => a - b)[e.length >> 1]).toBeLessThan(0.03);
+      expect(mesh.length).toBe((I - 2) * (J - 2));
+      const rnd = seeded(seed + 100);
+      for (let n = 0; n < 1500; n++) {
+        const p = [PW * rnd(), PH * rnd()], edge = p[0] < 20 || p[1] < 20 || p[0] > PW - 20 || p[1] > PH - 20;
+        expect(err(camToProj(mesh, truth(p)), p), `camToProj ${p}`).toBeLessThan(edge ? 0.6 : 0.3);
+        expect(err(projToCam(mesh, p), truth(p)), `projToCam ${p}`).toBeLessThan(edge ? 0.2 : 0.1);
+      }
+      for (const p of [[0, 0], [PW, 0], [PW, PH], [0, PH]]) expect(err(camToProj(mesh, truth(p)), p), `corner ${p}`).toBeLessThan(1.2);
+    });
+  }
+
+  // Each camera pixel on its own: none of them a cell (or a quarter of one) off, the typical one
+  // within a quarter of a projector pixel (half with the contrasty camera).
+  it("every pixel reads its own projector point, none of them a cell off", () => {
+    for (const [seed, opts, typical] of [[11, undefined, 0.25], [13, CONTRASTY, 0.5]]) {
+      const { frames, Hi, k1 } = wall(WALL, -0.2, seed, opts);
+      const { u, v } = decodePhase(withFringes(frames), { w: PW, h: PH });
+      const e = [];
+      for (let y = 0, p = 0; y < CH; y++) {
+        for (let x = 0; x < CW; x++, p++) {
+          if (Number.isNaN(u[p])) continue;
+          const [tu, tv] = apply(Hi, undistort([x + 0.5, y + 0.5], k1));
+          if (tu >= 4 && tv >= 4 && tu <= PW - 4 && tv <= PH - 4) e.push(Math.max(Math.abs(u[p] - tu), Math.abs(v[p] - tv)));
+        }
+      }
+      e.sort((a, b) => a - b);
+      expect(e.length, "pixels read").toBeGreaterThan(200000);
+      expect(e[e.length - 1]).toBeLessThan(CELL / 4);
+      expect(e[e.length >> 1]).toBeLessThan(typical);
+    }
+  });
+
+  it("a wall and a step: no cell bridges the two, and each maps right", () => {
+    const { see, truth, onStep, k1 } = stepScene();
+    const rnd = seeded(4243);
+    const { pairs, mesh } = fringed(shoot(see, k1, rnd));
+    const step = mesh.filter((m) => m.P.every(onStep)), wall = mesh.filter((m) => !m.P.some(onStep));
+    expect(step.length + wall.length, "cells on both surfaces").toBe(mesh.length);
+    expect(step.length).toBeGreaterThan(500);
+    expect(wall.length).toBeGreaterThan(3500);
+    // a point or a cell away from the step's edges (where its sides hide the wall) where it really
+    // is, on either surface
+    const near = ([X, Y]) => Y > 710 && X > 450 && X < 1450 && (Y < 830 || X < 570 || X > 1330);
+    for (const p of pairs) if (!near(p.proj)) expect(err(p.cam, truth(p.proj)), `point ${p.i},${p.j}`).toBeLessThan(0.3);
+    // near them too, where the other surface's pixels reach a point's window or hide its own, the
+    // refits keep the other surface out and a point read lopsided from one side goes: none a pixel
+    // off, few over 0.3 (with the refits gone, most of them are, up to 3 px)
+    const band = pairs.filter((p) => near(p.proj)).map((p) => err(p.cam, truth(p.proj)));
+    expect(band.length).toBeGreaterThan(300);
+    expect(Math.max(...band)).toBeLessThan(1);
+    expect(band.filter((e) => e > 0.3).length).toBeLessThan(0.08 * band.length);
+    let checked = 0;
+    for (let n = 0; n < 1500; n++) {
+      const p = [PW * rnd(), PH * rnd()];
+      if (near(p)) continue;
+      checked++;
+      const edge = p[0] < 20 || p[1] < 20 || p[0] > PW - 20 || p[1] > PH - 20;
+      expect(err(camToProj(mesh, truth(p)), p), `camToProj ${p} on the ${onStep(p) ? "step" : "wall"}`).toBeLessThan(edge ? 0.6 : 0.3);
+    }
+    expect(checked).toBeGreaterThan(1200);
+  });
+
+  // An output that is not a whole number of steps (1366 x 768) is read to its last row and column a
+  // step in (1360 and 760), and the mesh carries on from them over the last 6 and 8 px.
+  it("an output that is not a whole number of steps is read to a step from its edges", () => {
+    const out = { w: 1366, h: 768 }, n = CW * CH, u = new Float32Array(n), v = new Float32Array(n);
+    for (let y = 0, p = 0; y < CH; y++) {
+      for (let x = 0; x < CW; x++, p++) {
+        u[p] = (x + 0.5 - 40) * 1.1;
+        v[p] = (y + 0.5 - 20) * 1.1;
+        if (u[p] < 0 || v[p] < 0 || u[p] > out.w || v[p] > out.h) u[p] = v[p] = NaN;
+      }
+    }
+    const pairs = latticePairs({ w: CW, h: CH, u, v }, out, 20), I = 69, J = 39;
+    const have = new Set(pairs.map((p) => p.i * 1000 + p.j));
+    for (let j = 1; j < J; j++) for (let i = 1; i < I; i++) if (!have.has(i * 1000 + j)) expect.fail(`point ${i},${j} missing`);
+    expect(pairs.length, "points on the frame's edges").toBe((I - 1) * (J - 1));
+    for (const p of pairs) expect(err(p.cam, [p.proj[0] / 1.1 + 40, p.proj[1] / 1.1 + 20]), `point ${p.i},${p.j}`).toBeLessThan(0.01);
+    const mesh = buildMesh(pairs, 20, false);
+    expect(mesh.length).toBe((I - 2) * (J - 2));
+    for (const p of [[1363, 400], [700, 764], [1366, 768]]) expect(err(projToCam(mesh, p), [p[0] / 1.1 + 40, p[1] / 1.1 + 20]), `${p}`).toBeLessThan(0.01);
+  });
+
+  // Fringes that swing less than a third of white minus black (glare, a corner out of focus) read as
+  // nothing: here those over the camera's left third, turned down to a fifth of their swing.
+  it("fringes too faint to read give no reading", () => {
+    const { frames } = wall(WALL, -0.2, 11), faint = { ...frames };
+    for (const k of Object.keys(frames).filter((k) => /^p[xy]\d$/.test(k))) {
+      const f = frames[k], data = Uint8ClampedArray.from(f.data);
+      for (let p = 0; p < data.length; p++) {
+        if (p % f.w >= f.w / 3) continue;
+        const mid = (frames.white.data[p] + frames.black.data[p]) / 2;
+        data[p] = mid + (data[p] - mid) / 5;
+      }
+      faint[k] = { ...f, data };
+    }
+    const { w, u } = decodePhase(withFringes(faint), { w: PW, h: PH });
+    let left = 0, right = 0;
+    for (let p = 0; p < u.length; p++) if (!Number.isNaN(u[p])) p % w < w / 3 ? left++ : right++;
+    expect(left).toBe(0);
+    expect(right).toBeGreaterThan(100000);
+  });
+
+  it("frames with no pattern in them give no points", () => {
+    const frames = shoot(() => null, -0.2, seeded(2), CONTRASTY);
+    const { u } = decodePhase(withFringes(frames), { w: PW, h: PH });
+    expect(u.filter((x) => !Number.isNaN(x)).length, "pixels the noise gave a place").toBeLessThan(20);
+    expect(fringed(frames)).toEqual({ pairs: [], mesh: [] });
+  });
+});
+
+describe("what the console keeps of a calibration", () => {
+  const out = { w: PW, h: PH };
+
+  it("latticeStep: 20 px for 1080p and 720p, 40 for 4K, 10 for a small output", () => {
+    expect(latticeStep({ w: 1920, h: 1080 })).toBe(20);
+    expect(latticeStep({ w: 1280, h: 720 })).toBe(20);
+    expect(latticeStep({ w: 3840, h: 2160 })).toBe(40);
+    expect(latticeStep({ w: 320, h: 180 })).toBe(10);
+  });
+
+  it("a fringe lattice: every point back within a 32nd of a camera pixel, all of 1080p in under 64 KB", () => {
+    const rnd = seeded(5), pairs = [];
+    for (let j = 0; j <= PH / 20; j++) {
+      for (let i = 0; i <= PW / 20; i++) {
+        if (rnd() < 0.9) pairs.push({ cam: [-60 + 4090 * rnd(), -60 + 2200 * rnd()], proj: [Math.min(20 * i, PW), Math.min(20 * j, PH)], i, j });
+      }
+    }
+    const lost = { cam: [4040, 10], proj: [0, 0], i: 0, j: 0 }; // past 4031.9 px: left out
+    const kept = keptCalibration({ pairs: [lost, ...pairs.filter((p) => p.i || p.j)], step: 20 }, out);
+    expect(kept.step).toBe(20);
+    expect(JSON.stringify({ output: out, camera: { w: 1920, h: 1080 }, ...kept }).length).toBeLessThan(64 * 1024);
+    const back = keptPairs({ output: out, ...kept });
+    expect(back.step).toBe(20);
+    expect(back.smooth).toBe(false);
+    const want = pairs.filter((p) => p.i || p.j);
+    expect(back.pairs.map((p) => [p.i, p.j, ...p.proj])).toEqual(want.map((p) => [p.i, p.j, ...p.proj]));
+    back.pairs.forEach((p, n) => expect(Math.max(...p.cam.map((c, k) => Math.abs(c - want[n].cam[k])))).toBeLessThanOrEqual(1 / 32));
+    expect(unpackLattice(packLattice([], out, 20), out, 20)).toEqual([]);
+  });
+
+  it("crossings as before the fringes, and a lattice that does not read", () => {
+    const kept = keptCalibration({ pairs: [{ cam: [100.123, 50.456], proj: [lineAt(2, COLS, PW), lineAt(3, ROWS, PH)], i: 2, j: 3 }] }, out);
+    expect(kept).toEqual({ pairs: [[100.12, 50.46, 2, 3]] });
+    const back = keptPairs({ output: out, ...kept });
+    expect(back).toEqual({ pairs: [{ cam: [100.12, 50.46], proj: [lineAt(2, COLS, PW), lineAt(3, ROWS, PH)], i: 2, j: 3 }], step: CELL, smooth: true });
+    expect(keptPairs({ output: out, step: 20, points: "not base64!" }).pairs).toEqual([]);
+    expect(keptPairs({ output: out, step: 20, points: "AAAAAA==" }).pairs).toEqual([{ cam: [-64, -64], proj: [0, 0], i: 0, j: 0 }]); // the rest cut off
+    expect(keptPairs({ output: out }).pairs).toEqual([]);
+    // what any editor could store: no points, and at once (an output this size once hung the page)
+    for (const c of [
+      { output: { h: 1e300 }, step: 1, points: "AAAAAA==" }, { output: { w: -20, h: 1e15 }, step: 20, points: "AAAAAA==" },
+      { output: { w: 1920, h: 1e9 }, step: 20, points: "AAAAAA==" }, { output: out, step: 0.5, points: "AAAAAA==" },
+      { output: out, pairs: [0, null, {}, [1, 2, 3], [1, 2, 3, "4"]] }, {},
+    ]) expect(keptPairs(c).pairs, JSON.stringify(c)).toEqual([]);
+  });
+});
 
 describe("Gray code", () => {
   it("grayDecode undoes grayCode, and neighbours differ in one bit", () => {

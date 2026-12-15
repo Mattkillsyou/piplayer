@@ -17,10 +17,12 @@ export const screenshotKey = (deviceId) => `screenshots/${deviceId}.jpg`;
 export const cameraKey = (deviceId) => `camera/${deviceId}.jpg`;
 export const mapFrameKey = (deviceId, kind) => `map/${deviceId}/${kind}.jpg`;
 // live = the camera while a Map session is open; the rest = the camera's view of each calibration
-// pattern: the numbered grid, all white, all black, and the Gray-code stripes numbering the 40 px
-// columns (gx0-gx7) and rows (gy0-gy7). One object per kind, overwritten by the next one.
-const bits = (axis) => Array.from({ length: 8 }, (_, b) => `${axis}${b}`);
-export const MAP_FRAME_KINDS = ["live", "grid", "white", "black", ...bits("gx"), ...bits("gy")];
+// pattern: the numbered grid, all white, all black, the Gray-code stripes numbering the 40 px
+// columns (gx0-gx7) and rows (gy0-gy7) and the 20 px half columns and rows with them (hx, hy), and
+// the fringes placing each pixel within its column (px0-px7) and row (py0-py7). One object per kind,
+// overwritten by the next one.
+const eight = (axis) => Array.from({ length: 8 }, (_, b) => `${axis}${b}`);
+export const MAP_FRAME_KINDS = ["live", "grid", "white", "black", ...eight("gx"), ...eight("gy"), "hx", "hy", ...eight("px"), ...eight("py")];
 export const MEDIA_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 // ---------------------------------------------------------------------------

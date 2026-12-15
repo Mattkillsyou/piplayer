@@ -1,6 +1,7 @@
 // The Map page (camera-assisted projection mapping, migration 0022): a projector's camera view, on
-// which an editor calibrates (the Pi shows a numbered grid and Gray-code stripes, its camera sends
-// a picture of each, public/map-grid.js turns them into a camera-to-projector mesh in the browser),
+// which an editor calibrates (the Pi shows a numbered grid, Gray-code stripes and phase-shifted
+// fringes, its camera sends a picture of each, public/map-grid.js turns them into a
+// camera-to-projector mesh in the browser),
 // drags the picture's four corners and draws the masks kept black. GET /devices/:device_id/map is
 // the page; public/map.js drives the JSON routes below, outside /api so the CSRF check applies.
 // A Map session (map_sessions) is what makes the Pi poll GET /api/map (api.js mapPoll) and upload
@@ -179,7 +180,7 @@ async function mapCalibrate(ctx) {
   const device = await mapDevice(ctx, id);
   const paths = media.MAP_FRAME_KINDS.filter((k) => k !== "live").map((k) => `$.${k}`);
   const row = await db.first(ctx.env,
-    `UPDATE map_sessions SET calibrate_seq = calibrate_seq + 1, rev = rev + 1, frames = json_remove(frames, ${paths.map(() => "?").join(", ")})
+    `UPDATE map_sessions SET calibrate_seq = calibrate_seq + 1, rev = rev + 1, frames = ${db.jsonRemove("frames", paths.length)}
       WHERE device_id = ? AND ${OPEN} RETURNING calibrate_seq`, ...paths, id);
   if (!row) fail(409, NO_SESSION);
   await audit.log(ctx, "device_map_calibrate", "device", id, null, undefined, device.owner_id);
@@ -208,7 +209,8 @@ async function mapWarp(ctx) {
 }
 
 // POST .../map/calibration {calibration}: what the page needs to rebuild its mesh (the numbered
-// crossings, not the pictures), opaque here; a JSON object of 64 KB at most.
+// points: a fringe calibration's packed lattice, {step, points}, or the grid's crossings, {pairs};
+// not the pictures), opaque here; a JSON object of 64 KB at most.
 async function mapCalibration(ctx) {
   auth.requireRole(ctx, "editor");
   const id = idParam(ctx.params.device_id, "device_id");

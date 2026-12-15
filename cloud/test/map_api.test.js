@@ -15,8 +15,12 @@ const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x
 const bearer = (token) => ({ authorization: `Bearer ${token}` });
 const WARP = { corners: [[0.1, 0.05], [0.92, 0.12], [0.85, 0.95], [0.05, 0.88]], masks: [[[0.4, 0.4], [0.6, 0.4], [0.5, 0.6]]] };
 const FRAME = { kind: "live", seq: "1" };
-// What a 1920 x 1080 Pi captures per calibration: 48 columns and 27 rows of 40 px need 6 and 5 bits.
+// What a 1920 x 1080 Pi from before the fringes captures per calibration: 48 columns and 27 rows of
+// 40 px need 6 and 5 bits. One with them adds the half columns and rows and 8 fringes a side, in the
+// order the Pi shows them (player mapping.sequence).
 const SEQ = ["grid", "white", "black", "gx0", "gx1", "gx2", "gx3", "gx4", "gx5", "gy0", "gy1", "gy2", "gy3", "gy4"];
+const ORDER = [0, 4, 2, 6, 1, 5, 3, 7];
+const FRINGE_SEQ = [...SEQ.slice(0, 9), "hx", ...SEQ.slice(9), "hy", ...ORDER.map((k) => `px${k}`), ...ORDER.map((k) => `py${k}`)];
 
 let admin;
 let dev;
@@ -177,7 +181,7 @@ describe("GET /api/map/:device_id", () => {
     row = await session(dev);
     expect([row.pi_state, row.output_w, row.output_h]).toEqual([null, 16384, 1]);
     // seq_kinds: distinct calibration kinds, exactly as named; anything else keeps the last list
-    for (const seq_kinds of ["", "grid,,white", "live,grid", "grid,white,grid", "grid,gx8", "Grid", "grid, white", "a,b"]) {
+    for (const seq_kinds of ["", "grid,,white", "live,grid", "grid,white,grid", "grid,gx8", "grid,px8", "Grid", "grid, white", "a,b"]) {
       await poll(dev, { seq_kinds });
       expect(JSON.parse((await session(dev)).sequence), seq_kinds).toEqual(SEQ);
     }
@@ -206,6 +210,11 @@ describe("GET /api/map/:device_id", () => {
     expect(await calibrated()).toBe(false); // no grid frame
     await query("UPDATE map_sessions SET frames = ? WHERE device_id = ?", frames(1, SEQ), dev.id);
     expect(await calibrated()).toBe(false); // the frames of the calibration before
+    await query("UPDATE map_sessions SET sequence = NULL, frames = ? WHERE device_id = ?", frames(2, FRINGE_SEQ), dev.id);
+    expect(await calibrated({ seq_kinds: FRINGE_SEQ.join(",") })).toBe(true);
+    expect(JSON.parse((await session(dev)).sequence)).toEqual(FRINGE_SEQ);
+    await query("UPDATE map_sessions SET frames = ? WHERE device_id = ?", frames(2, FRINGE_SEQ.slice(0, -1)), dev.id);
+    expect(await calibrated()).toBe(false); // the last fringe still to come
     await query("UPDATE map_sessions SET frames = 'junk' WHERE device_id = ?", dev.id);
     expect(await calibrated()).toBe(false); // a row edited by hand
     await query("UPDATE map_sessions SET frames = '{}' WHERE device_id = ?", dev.id);
@@ -231,8 +240,8 @@ describe("POST /api/map/:device_id/frame", () => {
     const big = new Uint8Array(2 * 1024 * 1024 + 1);
     big.set(JPEG);
     expect(await detail(await postFrame(dev, big), 413)).toBe("File exceeds 2097152 bytes");
-    const kindMsg = "kind must be live, grid, white, black, gx0-gx7 or gy0-gy7";
-    for (const kind of ["a", "b", "gx8", "gy", "Grid", "grid ", "live,grid", "../camera"]) {
+    const kindMsg = "kind must be live, grid, white, black, gx0-gx7, gy0-gy7, hx, hy, px0-px7 or py0-py7";
+    for (const kind of ["a", "b", "gx8", "gy", "hz", "px8", "py", "Grid", "grid ", "live,grid", "../camera"]) {
       expect(await detail(await postFrame(dev, JPEG, { kind, seq: "1" }), 400), kind).toBe(kindMsg);
     }
     expect(await detail(await postFrame(dev, JPEG, { seq: "1" }), 400)).toBe(kindMsg);
@@ -274,10 +283,11 @@ describe("POST /api/map/:device_id/frame", () => {
     for (const kind of media.MAP_FRAME_KINDS) expect(await env.MEDIA.head(media.mapFrameKey(dev.device_id, kind)), kind).toBeNull();
   });
 
-  it("the kinds are live and the calibration patterns: the numbered grid, white, black and 8 Gray-code bits a side", () => {
+  it("the kinds are live and the calibration patterns: the numbered grid, white, black, 8 Gray-code bits, the half-cell bit and 8 fringes a side", () => {
     expect(media.MAP_FRAME_KINDS).toEqual([
       "live", "grid", "white", "black", "gx0", "gx1", "gx2", "gx3", "gx4", "gx5", "gx6", "gx7",
-      "gy0", "gy1", "gy2", "gy3", "gy4", "gy5", "gy6", "gy7"]);
+      "gy0", "gy1", "gy2", "gy3", "gy4", "gy5", "gy6", "gy7", "hx", "hy",
+      "px0", "px1", "px2", "px3", "px4", "px5", "px6", "px7", "py0", "py1", "py2", "py3", "py4", "py5", "py6", "py7"]);
   });
 });
 

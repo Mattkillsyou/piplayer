@@ -377,7 +377,7 @@ async function uploadMapFrame(ctx) {
   await receiveJpeg(ctx, device, "map frame", maxBytes, async (deviceId, bytes) => {
     const kind = ctx.url.searchParams.get("kind");
     const seq = ctx.url.searchParams.get("seq") || "";
-    if (!media.MAP_FRAME_KINDS.includes(kind)) fail(400, "kind must be live, grid, white, black, gx0-gx7 or gy0-gy7");
+    if (!media.MAP_FRAME_KINDS.includes(kind)) fail(400, "kind must be live, grid, white, black, gx0-gx7, gy0-gy7, hx, hy, px0-px7 or py0-py7");
     if (!/^\d{1,15}$/.test(seq)) fail(400, "seq must be a whole number, 0 or more");
     const open = await db.first(ctx.env, "SELECT 1 AS one FROM map_sessions WHERE device_id = ? AND expires_at > datetime('now')", device.id);
     if (!open) fail(409, "No Map session is open for this projector");

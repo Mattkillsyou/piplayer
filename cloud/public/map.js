@@ -1,12 +1,13 @@
 // The Map page (pages/map.js). It opens the projector's Map session and keeps it alive, shows the
-// camera's live view, and calibrates: the Pi shows its numbered grid, white, black and Gray-code
-// stripes, its camera sends a picture of each, and map-grid.js turns them into a camera-to-projector
-// mesh here, whose numbered crossings are kept on the console so the mesh comes back next time.
+// camera's live view, and calibrates: the Pi shows its numbered grid, white, black, Gray-code
+// stripes and fringes, its camera sends a picture of each, and map-grid.js turns them into a
+// camera-to-projector mesh here, whose numbered points are kept on the console so the mesh comes
+// back next time.
 // An editor then drags the picture's four corners and draws masks (a window, a doorway) on the
 // camera's view; every change goes through the mesh to the warp (fractions of the projector's
 // output) and is saved at most five times a second, the latest winning, one request at a time.
 // Loaded as a module, so it runs once the page is parsed and after app.js (window.piplayer).
-import { buildMesh, calibrate, camToProj, CELL, lineAt, projToCam } from "./map-grid.js";
+import { buildMesh, calibrate, camToProj, keptCalibration, keptPairs, projToCam } from "./map-grid.js";
 
 const root = document.getElementById("map");
 const base = `/devices/${root.dataset.device}/map`;
@@ -17,7 +18,8 @@ const SVG = "http://www.w3.org/2000/svg";
 const MAX_MASKS = 16, MAX_POINTS = 64;
 
 let state = null;
-let cal = null;            // {output: {w, h}, camera: {w, h, name}, pairs: [[x, y, i, j], ...]}
+let cal = null;            // {output: {w, h}, camera: {w, h, name}, and step + points, or pairs} (keptCalibration)
+let points = 0;            // how many numbered points it has
 let mesh = [];
 let corners = null;        // camera points of the picture's TL, TR, BR, BL
 let masks = [];            // camera polygons
@@ -94,8 +96,9 @@ async function poll() {
   // with another camera is dropped once the Pi says which it uses now, and stays dropped after a lapse
   if (state.active && state.pi_seen_at) piCamera = state.pi_camera || "";
   if (cal && !decoding && piCamera !== null && madeWith(cal) !== piCamera) dropCalibration();
-  if (!cal && state.calibration && state.calibration.pairs && (piCamera === null || madeWith(state.calibration) === piCamera)) {
-    useCalibration(state.calibration);
+  const saved = state.calibration;
+  if (!cal && saved && saved.output && (saved.pairs || saved.points) && (piCamera === null || madeWith(saved) === piCamera)) {
+    useCalibration(saved);
   }
   const frames = state.frames || {};
   if (frames.live && frames.live.at !== shownLive) {
@@ -119,7 +122,7 @@ function status() {
       : !s.online ? "offline" : s.active ? "not polling yet" : "online");
   show("camera", s.active && s.pi_camera ? s.pi_camera
     : `${s.camera.source}${s.camera.source !== "none" && !s.camera.configured ? " · not set up" : ""}`);
-  if (waitFor === null && !decoding) show("calibration", mesh.length ? `${cal.pairs.length} points` : "none");
+  if (waitFor === null && !decoding) show("calibration", mesh.length ? `${points} points` : "none");
   show("warp", warpNote || (busy || pending ? "saving" : s.warp ? "saved" : "full frame"));
   root.querySelector('[data-show="empty"]').hidden = !img.hidden || Boolean(cal);
 }
@@ -165,12 +168,15 @@ async function decode(kinds) {
     await new Promise((done) => setTimeout(done, 30)); // let the status show before the long part
     // ponytail: decodes on the page's own thread (a few seconds for 1080p pictures); a Worker if
     // that freezes the page for too long on a slow laptop
-    const bits = (axis) => kinds.filter((k) => k.startsWith(axis)).sort((a, b) => a.slice(2) - b.slice(2)).map((k) => shots[k]);
-    const { pairs, mesh: built } = calibrate({ grid: shots.grid, white: shots.white, black: shots.black, gx: bits("gx"), gy: bits("gy") }, out);
-    if (!built.length) throw new Error("No grid found in the camera's view");
-    // ponytail: a 1080p output's 1,372 crossings are about 30 KB; a 4K one's 5,000 pass the 64 KB the
-    // console keeps, so its mesh lasts only this visit: keep every other crossing if 4K shows up
-    const kept = { output: out, camera: { w: shots.grid.w, h: shots.grid.h, name: state.pi_camera || "" }, pairs: pairs.map((p) => [round(p.cam[0], 2), round(p.cam[1], 2), p.i, p.j]) };
+    // gx0, gx1, ... (bits), px0, px1, ... (fringe steps): each axis's frames in the order of their number
+    const set = (axis) => kinds.filter((k) => k.startsWith(axis)).sort((a, b) => a.slice(2) - b.slice(2)).map((k) => shots[k]);
+    const result = calibrate({
+      grid: shots.grid, white: shots.white, black: shots.black, gx: set("gx"), gy: set("gy"), hx: shots.hx, hy: shots.hy, px: set("px"), py: set("py"),
+    }, out);
+    if (!result.mesh.length) throw new Error("No grid found in the camera's view");
+    // ponytail: a 1080p output's 1,372 crossings (a Pi without fringes) are about 30 KB; a 4K one's
+    // 5,000 pass the 64 KB the console keeps, so its mesh lasts only this visit (fringe lattices fit)
+    const kept = { output: out, camera: { w: shots.grid.w, h: shots.grid.h, name: state.pi_camera || "" }, ...keptCalibration(result, out) };
     // the warp as it stands (through the old mesh), its handles put back through the new one
     const warp = corners ? warpNow() : state.warp;
     useCalibration(kept, warp);
@@ -199,12 +205,13 @@ function dropCalibration() {
   render();
 }
 
-// Build the mesh from kept crossings and put the handles where the warp (`warp`, else the saved
+// Build the mesh from a kept calibration and put the handles where the warp (`warp`, else the saved
 // one, else the whole frame) has the picture's corners and masks.
 function useCalibration(c, warp = state && state.warp) {
-  const { w, h } = c.output, cols = Math.ceil(w / CELL), rows = Math.ceil(h / CELL);
+  const { w, h } = c.output, { pairs, step, smooth } = keptPairs(c);
   cal = c;
-  mesh = buildMesh(c.pairs.map(([x, y, i, j]) => ({ cam: [x, y], proj: [lineAt(i, cols, w), lineAt(j, rows, h)], i, j })));
+  points = pairs.length;
+  mesh = buildMesh(pairs, step, smooth);
   if (!mesh.length) { // no handles without a mesh to take them through
     corners = null;
     masks = [];
@@ -214,7 +221,7 @@ function useCalibration(c, warp = state && state.warp) {
   const cam = ([fx, fy]) => projToCam(mesh, [fx * w, fy * h]);
   corners = (warp ? warp.corners : [[0, 0], [1, 0], [1, 1], [0, 1]]).map(cam);
   masks = warp ? warp.masks.map((m) => m.map(cam)) : [];
-  if (img.hidden) svg.setAttribute("viewBox", `0 0 ${c.camera.w} ${c.camera.h}`);
+  if (img.hidden && c.camera) svg.setAttribute("viewBox", `0 0 ${c.camera.w} ${c.camera.h}`);
   render();
 }
 
