@@ -632,7 +632,7 @@ function deviceRow(ctx, d, playlists, groups, users, canEdit, isAdmin, openToken
           <iframe id="live-frame-${d.id}" class="live-frame" data-src="${esc(live)}" title="Live camera: ${esc(d.name)}" sandbox="allow-same-origin allow-scripts" referrerpolicy="no-referrer" hidden></iframe>` : ""}
         </div>
       </details>`}
-      ${d.map_supported === 0 ? '<p class="help small">Map needs a Pi 4 or newer</p>' : `<div class="action-buttons">
+      ${computer ? "" : d.map_supported === 0 ? '<p class="help small">Map needs a Pi 4 or newer</p>' : `<div class="action-buttons">
         <a href="/devices/${d.id}/map" class="button small">Map</a>
       </div>`}
 

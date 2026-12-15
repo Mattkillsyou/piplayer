@@ -495,10 +495,11 @@ describe("the Devices page for a computer", () => {
       for (const gone of [
         "camera-block", "projector-block", "Reboot", "Update player", "Update OS", "Update all", "Token / install", "New token", "install-player.sh",
         pc.token, 'value="reboot"', 'value="update-', 'value="projector-', "ir-learn", "/camera-source", "/camera-url", "/tunnel", "/projector", "/regen-token", "the Pi",
+        `/devices/${pc.id}/map`, "Map needs",
       ]) expect(mine, `${who}: ${gone}`).not.toContain(gone);
       // the Pi's card beside it has all of it still
       const its = card(page, pi.id);
-      for (const kept of ["camera-block", "projector-block", ">Reboot Pi</button>", ">Update player</button>", `action="/devices/${pi.id}/camera-source"`, `action="/devices/${pi.id}/projector"`,
+      for (const kept of ["camera-block", "projector-block", ">Reboot Pi</button>", ">Update player</button>", `action="/devices/${pi.id}/camera-source"`, `action="/devices/${pi.id}/projector"`, `href="/devices/${pi.id}/map"`,
         'title="Tell the Pi to re-sync from the CMS now">Resync</button>', "the Pi keeps playing what it has until it is re-flashed."]) expect(its, `${who}: ${kept}`).toContain(kept);
     }
     // the playlist and group selects are its own account's; the owner select is an admin's
