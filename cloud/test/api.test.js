@@ -176,6 +176,19 @@ describe("sync", () => {
     expect(await rate()).toEqual({ drop_rate: 0 });
   });
 
+  it("a video reported without play_rate or drop_rate clears that figure: the player could not measure it", async () => {
+    const row = () => one("SELECT play_rate, drop_rate FROM devices WHERE id = ?", ids.dev.id);
+    await sync(ids.dev, { decode_mode: "software", play_rate: "0.14", drop_rate: "120.0" });
+    expect(await row()).toEqual({ play_rate: 0.14, drop_rate: 120 });
+    await sync(ids.dev, { player_status: "paused" });            // no video reported: the last figures stay
+    expect(await row()).toEqual({ play_rate: 0.14, drop_rate: 120 });
+    // a 26 s loop read 30 s apart: the video is reported, the figure it cannot measure is left out
+    await sync(ids.dev, { decode_mode: "v4l2m2m-copy", drop_rate: "0.0" });
+    expect(await row()).toEqual({ play_rate: null, drop_rate: 0 });
+    await sync(ids.dev, { decode_mode: "v4l2m2m-copy" });
+    expect(await row()).toEqual({ play_rate: null, drop_rate: null });
+  });
+
   it("non-integer current_position is the fixed CMS's 400 {detail: 'query.<name>: <msg>'}", async () => {
     for (const bad of ["abc", "1.5", "", "1.", "1e3"]) {
       const r = await sync(ids.dev, { current_position: bad });

@@ -101,6 +101,12 @@ async function sync(ctx) {
   const dropRateRaw = q.get("drop_rate");
   const dropRateNum = dropRateRaw === null || dropRateRaw.trim() === "" ? NaN : Number(dropRateRaw);
   const dropsPerMin = Number.isFinite(dropRateNum) && dropRateNum >= 0 && dropRateNum <= 100000 ? dropRateNum : null;
+  // play_rate and drop_rate are measured between two syncs while one file plays all along. A player that
+  // reports a video (decode_mode) and leaves one out could not measure it this time (a loop shorter than
+  // the time between syncs, a file that just changed): the stored figure may be another file's, so it is
+  // cleared. Without decode_mode (paused, idle, a status screen, an old player) the last figure is kept.
+  const clearRate = decodeMode !== null && q.get("play_rate") === null ? 1 : 0;
+  const clearDrops = decodeMode !== null && dropRateRaw === null ? 1 : 0;
   const droppedRaw = q.get("dropped_frames");   // absent is not zero: Number(null) would be
   const droppedNum = droppedRaw === null || droppedRaw.trim() === "" ? NaN : Number(droppedRaw);
   const dropped = Number.isFinite(droppedNum) && droppedNum >= 0 ? Math.floor(droppedNum) : null;
@@ -120,11 +126,11 @@ async function sync(ctx) {
         camera_supported = COALESCE(?, camera_supported),
         map_supported = COALESCE(?, map_supported),
         decode_mode = COALESCE(?, decode_mode),
-        play_rate = COALESCE(?, play_rate),
+        play_rate = CASE WHEN ? THEN NULL ELSE COALESCE(?, play_rate) END,
         display_fps = COALESCE(?, display_fps),
         video_fps = COALESCE(?, video_fps),
         dropped_frames = COALESCE(?, dropped_frames),
-        drop_rate = COALESCE(?, drop_rate)
+        drop_rate = CASE WHEN ? THEN NULL ELSE COALESCE(?, drop_rate) END
       WHERE id = ?`,
     ctx.ip,
     intQuery(q, "current_position"),
@@ -139,10 +145,12 @@ async function sync(ctx) {
     cameraSupported,
     mapSupported,
     decodeMode,
+    clearRate,
     playRate,
     displayFps,
     videoFps,
     dropped,
+    clearDrops,
     dropsPerMin,
     device.id);
 

@@ -837,6 +837,64 @@ def test_status_reports_the_decode_mode_and_how_fast_it_is_really_playing(cfg, c
     run_cycle(cfg, client, state)
     assert cms.sync_calls[-1]["play_rate"] == "0.5"
 
+    # A loop just shorter than the gap moves on only a little: 28 s, read 30 s apart, 2 s on, and time-pos
+    # steps a frame at a time, so a reading can run a little ahead of the clock (2.1 s here). The same loop
+    # crawling at half speed moves 15 s, which it cannot do by coming round, so that is still caught.
+    clock[0] += 30.0
+    mpv.props.update({"duration": 28.0, "time-pos": 1.0})
+    run_cycle(cfg, client, state)
+    clock[0] += 30.0
+    mpv.props["time-pos"] = 3.1
+    run_cycle(cfg, client, state)
+    assert "play_rate" not in cms.sync_calls[-1]
+    clock[0] += 30.0
+    mpv.props["time-pos"] = 18.1
+    run_cycle(cfg, client, state)
+    assert cms.sync_calls[-1]["play_rate"] == "0.5"
+
+
+def test_a_video_the_playlist_cuts_short_counts_as_short(cfg, cms, mpv, client, monkeypatch):
+    """The website's duration for an item cuts the video short (mpv's per-file length option), while mpv's own
+    duration stays the whole file's: a 600 s film cut to 20 s loops like a 20 s clip."""
+    seed_local(cfg, cms, ["a.mp4"])
+    cms.manifest["playlist"]["items"][0]["effective_duration_seconds"] = 20
+    state = fresh_state(cfg)
+    clock = [1000.0]
+    monkeypatch.setattr(daemon.time, "monotonic", lambda: clock[0])
+    mpv.props.update({"duration": 600.0, "time-pos": 5.0})
+    run_cycle(cfg, client, state)               # the first cycle loads the playlist
+    run_cycle(cfg, client, state)
+    clock[0] += 30.0
+    mpv.props["time-pos"] = 15.0                # once round the 20 s and 10 s on, at real speed
+    run_cycle(cfg, client, state)
+    assert "play_rate" not in cms.sync_calls[-1]
+
+
+def test_a_reload_by_the_daemon_is_not_measured_across(cfg, cms, mpv, client, monkeypatch):
+    """A new decoder from the website reloads the playing file after this cycle's reading, so the file starts
+    again from 0. The next rate is measured from after the reload, not from the reading before it."""
+    seed_local(cfg, cms, ["a.mp4"])
+    state = fresh_state(cfg)
+    clock = [1000.0]
+    monkeypatch.setattr(daemon.time, "monotonic", lambda: clock[0])
+    real_exec = mpv._exec
+
+    def exec_(cmd):                             # setting playlist-pos starts the file again from 0
+        if isinstance(cmd, list) and cmd[:2] == ["set_property", "playlist-pos"]:
+            mpv.props["time-pos"] = 0.0
+        return real_exec(cmd)
+
+    monkeypatch.setattr(mpv, "_exec", exec_)
+    mpv.props.update({"duration": 600.0, "time-pos": 10.0})
+    run_cycle(cfg, client, state)
+    cms.manifest["mpv"] = {"hwdec": "drm"}
+    run_cycle(cfg, client, state)               # reads 10 s in, then reloads: 0 s in
+    assert sets(mpv, "playlist-pos")            # the reload did happen
+    clock[0] += 30.0
+    mpv.props["time-pos"] = 30.0
+    run_cycle(cfg, client, state)
+    assert cms.sync_calls[-1]["play_rate"] == "1.0"     # not 0.67, from the reading before the reload
+
 
 def test_the_website_can_choose_the_decoder_and_take_the_choice_back(cfg, cms, mpv, client, monkeypatch, tmp_path):
     """manifest "mpv": {"hwdec": ...} (per device, on the website) is applied once when it changes, the
@@ -874,28 +932,37 @@ def test_the_website_can_choose_the_decoder_and_take_the_choice_back(cfg, cms, m
     assert sets(mpv, "hwdec")[-1] == "drm"
 
 
-def test_drops_are_reported_per_minute_across_loops(cfg, cms, mpv, client, monkeypatch):
-    """mpv's drop counters start again with every loop of the file, so the player reports a rate: frames
-    dropped per minute since the last sync, counting from zero when the counter went down."""
+def test_drops_are_reported_per_minute_while_one_file_plays(cfg, cms, mpv, client, monkeypatch):
+    """mpv's drop counters start again with every file and every loop, so the player reports frames dropped
+    per minute between two syncs only when the same file played all along (see play_rate)."""
     seed_local(cfg, cms, ["a.mp4"])
     state = fresh_state(cfg)
     clock = [1000.0]
     monkeypatch.setattr(daemon.time, "monotonic", lambda: clock[0])
-    mpv.props.update({"frame-drop-count": 10, "vo-delayed-frame-count": 0})
+    mpv.props.update({"duration": 600.0, "time-pos": 10.0, "frame-drop-count": 10, "vo-delayed-frame-count": 0})
     run_cycle(cfg, client, state)
     run_cycle(cfg, client, state)
     assert "drop_rate" not in cms.sync_calls[-1]                # one reading is no rate
     clock[0] += 30.0
-    mpv.props["frame-drop-count"] = 40                          # 30 more in half a minute
+    mpv.props.update({"time-pos": 40.0, "frame-drop-count": 40})   # 30 more in half a minute
     run_cycle(cfg, client, state)
     assert cms.sync_calls[-1]["drop_rate"] == "60.0"
     clock[0] += 30.0
-    mpv.props["frame-drop-count"] = 5                           # the file looped: counted from zero
+    mpv.props.update({"time-pos": 5.0, "frame-drop-count": 5})     # the file looped: its counter started again
     run_cycle(cfg, client, state)
-    assert cms.sync_calls[-1]["drop_rate"] == "10.0"
+    assert "drop_rate" not in cms.sync_calls[-1]
     clock[0] += 60.0                                            # none dropped: 0 is an answer, not nothing
+    mpv.props["time-pos"] = 65.0
     run_cycle(cfg, client, state)
     assert cms.sync_calls[-1]["drop_rate"] == "0.0"
+    # a 26 s loop read 30 s apart came round in between: its counter covers only the 14 s since
+    clock[0] += 30.0
+    mpv.props.update({"duration": 26.0, "time-pos": 10.0, "frame-drop-count": 155})
+    run_cycle(cfg, client, state)
+    clock[0] += 30.0
+    mpv.props.update({"time-pos": 14.0, "frame-drop-count": 217})
+    run_cycle(cfg, client, state)
+    assert "drop_rate" not in cms.sync_calls[-1]
 
 
 def test_the_fast_render_profile_is_the_default_and_the_website_can_turn_it_off(cfg, cms, mpv, client):

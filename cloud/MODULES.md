@@ -519,7 +519,8 @@ UNIQUE index `users_email_lower` on `lower(email)`) and `password_resets(id, use
 DELETE CASCADE, token_hash UNIQUE, created_at, expires_at, used_at, ip)` + `idx_password_resets_user`.
 `migrations/0012_device_decode_mode.sql` (schema_version 12) adds to `devices`: `decode_mode TEXT`
 (what mpv is decoding with, `software` when nothing) and `play_rate REAL` (1.0 = real speed), both
-reported on every sync and kept with COALESCE when a player omits them.
+reported on every sync and kept with COALESCE when a player omits them; a sync that carries `decode_mode`
+but no `play_rate` (or no `drop_rate`, 0014) clears that figure, which the player could not measure.
 `migrations/0013_device_frame_pacing.sql` (13) adds `display_fps REAL`, `video_fps REAL` and
 `dropped_frames INTEGER`, `0014_device_decoder.sql` (14) `mpv_hwdec TEXT` and `drop_rate REAL`,
 `0015_device_render_profile.sql` (15) `mpv_profile TEXT`, all on `devices`.

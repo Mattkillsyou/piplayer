@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import requests
 
@@ -19,7 +20,7 @@ from .projector import Projector
 from .screenshots import ScreenshotScheduler, capture_and_upload
 from .status import StatusScreens
 from .sync import (
-    SyncError, SyncInterrupted, build_mpv_items, cleanup_stale_temp,
+    SyncError, SyncInterrupted, _item_options, build_mpv_items, cleanup_stale_temp,
     load_local_manifest, missing_files, sync_once, wanted_hash,
 )
 
@@ -167,6 +168,8 @@ def _gather_mpv_status(mpv: MpvClient, manifest: dict | None, state=None) -> dic
         status["player_status"] = "paused"
     else:
         status["player_status"] = "playing"
+        reading = _reading(mpv, manifest)
+        play_rate, drop_rate = _rates(state.last_reading, reading)
         fps = mpv.get_property("estimated-vf-fps")
         if isinstance(fps, (int, float)) and fps > 0:
             # only while a video really decodes (an image reports no fps): what
@@ -182,32 +185,72 @@ def _gather_mpv_status(mpv: MpvClient, manifest: dict | None, state=None) -> dic
                 v = mpv.get_property(prop)
                 if isinstance(v, (int, float)) and v > 0:
                     status[key] = round(float(v), 2)
-            dropped = sum(v for v in (mpv.get_property("frame-drop-count"),
-                                      mpv.get_property("vo-delayed-frame-count"))
-                          if isinstance(v, (int, float)))
-            status["dropped_frames"] = int(dropped)
-            per_min = _drop_rate(int(dropped), state)
-            if per_min is not None:
-                status["drop_rate"] = per_min
-        rate = _play_rate(mpv, state)
-        if rate is not None:
-            status["play_rate"] = rate
+            status["dropped_frames"] = reading.dropped if reading else _dropped(mpv)
+            if drop_rate is not None:
+                status["drop_rate"] = drop_rate
+        if play_rate is not None:
+            status["play_rate"] = play_rate
     return status
 
 
-def _drop_rate(dropped: int, state) -> float | None:
-    """Frames dropped per minute since the last cycle. mpv's counters start again with every file (and
-    with every loop of a one-file playlist), so a counter that went down counts from zero."""
-    now = time.monotonic()
-    last, state.last_drops = state.last_drops, (dropped, now)
-    if last is None:
+# mpv never plays faster than real time here (video-sync=audio, and nothing sets speed). The margin is for
+# time-pos, which moves a whole frame at a time.
+MAX_PLAY_RATE = 1.1
+
+
+class _Reading(NamedTuple):
+    """Where playback stood at one moment. play_rate and drop_rate are measured between two of these."""
+    pos: float               # mpv time-pos
+    at: float                # time.monotonic()
+    length: float | None     # how long this file plays: its duration, or less where the playlist cuts it
+    dropped: int             # mpv's drop counters, which start again with every file and every loop
+
+
+def _dropped(mpv: MpvClient) -> int:
+    return int(sum(v for v in (mpv.get_property("frame-drop-count"), mpv.get_property("vo-delayed-frame-count"))
+                   if isinstance(v, (int, float))))
+
+
+def _reading(mpv: MpvClient, manifest: dict | None) -> _Reading | None:
+    pos, at = mpv.get_property("time-pos"), time.monotonic()
+    if not isinstance(pos, (int, float)):
         return None
-    was, then = last
-    elapsed = now - then
-    if elapsed < 1:
-        return None
-    moved = dropped - was if dropped >= was else dropped
-    return round(moved * 60 / elapsed, 1)
+    length = mpv.get_property("duration")
+    length = float(length) if isinstance(length, (int, float)) else None
+    # mpv's duration is the whole file's. The playlist can cut a video short (mpv's per-file length option,
+    # which that duration ignores) or show an image for a set time.
+    name = Path(str(mpv.get_property("path") or "")).name
+    item = next((it for it in ((manifest or {}).get("playlist") or {}).get("items") or []
+                 if isinstance(it, dict) and it.get("filename") == name), None)
+    if item is not None:
+        opts = _item_options(item)
+        try:
+            cut = float(opts.get("length") or opts.get("image-display-duration"))
+            length = cut if length is None else min(length, cut)
+        except (TypeError, ValueError):
+            pass                 # not cut: the file plays whole
+    return _Reading(pos, at, length, _dropped(mpv))
+
+
+def _rates(was: _Reading | None, now: _Reading | None) -> tuple[float | None, float | None]:
+    """How fast the file is really playing (play_rate, 1.0 being real speed) and the frames dropped per
+    minute (drop_rate) between two readings, or neither when the same file may not have played all along.
+
+    play_rate is how far time-pos moved against the clock on the wall. mpv's own frame rate counts decoded
+    timestamps, so it reads a healthy 30 fps even while the picture crawls; this is the number that says
+    the picture crawls."""
+    if was is None or now is None:
+        return None, None
+    moved, elapsed = now.pos - was.pos, now.at - was.at
+    # A file that ended, looped or was skipped moved backwards or jumped. One that ended can also come round
+    # ahead of where it was, if the rest of it and the move fit in the time: a 26 s loop read 30 s apart
+    # moved 4 s and read as 0.13x. The length is the earlier reading's: that file is the one that would have
+    # ended, and the next one can be any length.
+    if (elapsed < 1 or moved <= 0 or moved > elapsed * MAX_PLAY_RATE
+            or (was.length is not None and was.length + moved <= elapsed * MAX_PLAY_RATE)):
+        return None, None
+    dropped = now.dropped - was.dropped
+    return round(moved / elapsed, 2), (round(dropped * 60 / elapsed, 1) if dropped >= 0 else None)
 
 
 def _apply_hwdec_override(mpv: MpvClient, state, manifest: dict | None) -> None:
@@ -226,7 +269,6 @@ def _apply_hwdec_override(mpv: MpvClient, state, manifest: dict | None) -> None:
              value, "set" if ok else "refused", mpv.get_property("hwdec-current"))
     if ok:
         state.hwdec_override = wanted
-        state.last_drops = None            # a new setting starts a new measurement
         pos = mpv.get_property("playlist-pos")
         if isinstance(pos, int) and pos >= 0:
             mpv.set_property("playlist-pos", pos)
@@ -258,31 +300,6 @@ def _apply_profile_override(mpv: MpvClient, state, manifest: dict | None) -> Non
     log.info("mpv render profile %s (%s)", wanted, "applied" if ok else "refused")
     if ok:
         state.profile_override = wanted
-        state.last_drops = None            # a new setting starts a new measurement
-
-
-def _play_rate(mpv: MpvClient, state) -> float | None:
-    """How fast the file is really playing, 1.0 being real speed: how far time-pos
-    moved between two cycles against the clock on the wall. mpv's own frame rate
-    counts decoded timestamps, so it reads a healthy 30 fps even while the picture
-    crawls; this is the number that says the picture crawls."""
-    pos, now = mpv.get_property("time-pos"), time.monotonic()
-    last = state.last_time_pos
-    state.last_time_pos = (pos, now, mpv.get_property("duration")) if isinstance(pos, (int, float)) else None
-    if last is None or not isinstance(pos, (int, float)):
-        return None
-    was, then, length = last
-    moved, elapsed = pos - was, now - then
-    # a file that ended, looped or was skipped moved backwards or jumped: no answer this time
-    if elapsed < 1 or moved <= 0 or moved > elapsed * 1.5:
-        return None
-    # A file no longer than that (1.5x the gap) can end and come round ahead of where it was: a 26 s loop
-    # read 30 s apart moved 4 s and read as 0.13x. The length is the earlier reading's: that file is the one
-    # that would have ended, and the next one can be any length.
-    # ponytail: such a file never gets a rate; two readings a second apart within one cycle would give it one
-    if isinstance(length, (int, float)) and length <= elapsed * 1.5:
-        return None
-    return round(moved / elapsed, 2)
 
 
 def _push_playlist(cfg: PlayerConfig, mpv: MpvClient, manifest: dict) -> bool:
@@ -320,8 +337,7 @@ class PlayerState:
     backoff: int = 30
     force_verify: bool = False
     last_full_verify: float = field(default_factory=time.monotonic)
-    last_time_pos: tuple[float, float, float | None] | None = None   # (time-pos, monotonic, duration): _play_rate
-    last_drops: tuple[int, float] | None = None        # (mpv drop counters, monotonic) of the last cycle: _drop_rate
+    last_reading: _Reading | None = None   # playback at the end of the last cycle: play_rate, drop_rate
     hwdec_override: str | None = None                  # the manifest hwdec last applied to this mpv (None: default)
     profile_override: str | None = None                # the manifest render profile last applied (None: mpv's defaults)
     idle_cycles: int = 0                 # consecutive cycles mpv sat idle with entries queued
@@ -531,6 +547,18 @@ def run_cycle(cfg: PlayerConfig, mpv: MpvClient, state: PlayerState,
               screenshot: ScreenshotScheduler | None = None,
               screens: StatusScreens | None = None,
               camera: CameraCapture | None = None) -> dict | None:
+    try:
+        return _run_cycle(cfg, mpv, state, screenshot, screens, camera)
+    finally:
+        # The next play_rate and drop_rate are measured from here: whatever this cycle did to playback
+        # (a reload for a new decoder, a new playlist, a new mpv) comes before that, not in the middle.
+        state.last_reading = _reading(mpv, state.last_manifest)
+
+
+def _run_cycle(cfg: PlayerConfig, mpv: MpvClient, state: PlayerState,
+               screenshot: ScreenshotScheduler | None = None,
+               screens: StatusScreens | None = None,
+               camera: CameraCapture | None = None) -> dict | None:
     """One iteration of the main loop: sync with the CMS (tolerating failure),
     then unconditionally reconcile mpv, then screenshots/commands if the sync
     succeeded. Returns the manifest fetched this cycle (None on failure)."""
