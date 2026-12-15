@@ -194,8 +194,8 @@ the dashboard snapshots still come from the room camera.
 
 The player reads it with ffmpeg through V4L2
 (`/dev/v4l/by-id/usb-*-video-index0`, MJPEG at 1920x1080 or the nearest size
-the webcam has) and drops the first second of each grab while its auto
-exposure settles. install-player.sh already puts the player user in the
+the webcam has; one without MJPEG in its own format) and drops the first
+second of each grab while its auto exposure settles. install-player.sh already puts the player user in the
 `video` group and installs ffmpeg, so there is nothing to add.
 
 ## `[camera]` keys in config.toml

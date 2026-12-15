@@ -32,7 +32,8 @@ LOG_EVERY_SECONDS = 600
 # codec and ISP nodes are not USB, so they never match.
 USB_CAMERA_GLOB = "/dev/v4l/by-id/usb-*-video-index0"
 # Asked of the webcam: MJPEG, which carries full size over USB 2 (raw YUYV manages 1080p a few frames a
-# second), at this size or the nearest the driver has.
+# second), at this size or the nearest the driver has. One without MJPEG (YUYV only: capture dongles, older
+# webcams) is asked again in its own format.
 USB_CAMERA_SIZE = "1920x1080"
 # A webcam's first frames after it is opened can be badly exposed while its auto exposure settles: the
 # frames of the first USB_WARMUP_SECONDS are dropped, so the one kept is exposed for what the camera sees.
@@ -56,7 +57,7 @@ def usb_camera_name(path: str) -> str:
     characters, for the console's Map page."""
     try:
         node = os.path.basename(os.path.realpath(path))
-        with open(f"/sys/class/video4linux/{node}/name") as f:
+        with open(f"/sys/class/video4linux/{node}/name", errors="replace") as f:
             name = f.read().strip()
     except OSError:
         name = ""
@@ -69,8 +70,8 @@ def grab_jpeg(rtsp_url: str, fast: bool = False) -> bytes:
     Wyze bridge's own snapshots do: by default ffmpeg reads about 20 frames to
     learn the frame rate and then hands back the first of them, a second old.
     Only for a stream that describes itself up front (the bridge's does).
-    A /dev path is a USB webcam (find_usb_camera): read through V4L2, `fast`
-    does not apply."""
+    A /dev path is a USB webcam (find_usb_camera): read through V4L2 as MJPEG,
+    else in the webcam's own format; `fast` does not apply."""
     snapshot_file = os.environ.get("PIPLAYER_CAMERA_SNAPSHOT_FILE")
     if snapshot_file:
         try:
@@ -80,23 +81,25 @@ def grab_jpeg(rtsp_url: str, fast: bool = False) -> bytes:
             raise CameraError(f"snapshot file: {e}") from e
     else:
         ffmpeg = os.environ.get("PIPLAYER_CAMERA_FFMPEG") or "ffmpeg"
-        cmd = [ffmpeg, "-nostdin", "-loglevel", "error"]
+        head = [ffmpeg, "-nostdin", "-loglevel", "error"]
         if rtsp_url.startswith("/dev/"):
-            cmd += ["-f", "v4l2", "-input_format", "mjpeg", "-video_size", USB_CAMERA_SIZE, "-i", rtsp_url,
-                    "-ss", f"{USB_WARMUP_SECONDS:g}"]
+            webcam = ["-video_size", USB_CAMERA_SIZE, "-i", rtsp_url, "-ss", f"{USB_WARMUP_SECONDS:g}"]
+            attempts = [["-f", "v4l2", "-input_format", "mjpeg"] + webcam, ["-f", "v4l2"] + webcam]
         else:
-            if fast:
-                cmd += ["-analyzeduration", "0", "-probesize", "32"]
+            args = ["-analyzeduration", "0", "-probesize", "32"] if fast else []
             if rtsp_url.lower().startswith("rtsp://"):
-                cmd += ["-rtsp_transport", "tcp"]      # ffmpeg rejects the option on non-RTSP inputs
-            cmd += ["-i", rtsp_url] + (["-map", "0:v:0"] if fast else [])
-        cmd += ["-frames:v", "1", "-q:v", "5", "-f", "image2", "-"]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=CAPTURE_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as e:
-            raise CameraError(f"ffmpeg timed out after {CAPTURE_TIMEOUT_SECONDS}s (camera unreachable?)") from e
-        except OSError as e:
-            raise CameraError(f"cannot run {ffmpeg}: {e}") from e
+                args += ["-rtsp_transport", "tcp"]      # ffmpeg rejects the option on non-RTSP inputs
+            attempts = [args + ["-i", rtsp_url] + (["-map", "0:v:0"] if fast else [])]
+        for args in attempts:                          # the next only after an ffmpeg that ran and failed
+            try:
+                proc = subprocess.run(head + args + ["-frames:v", "1", "-q:v", "5", "-f", "image2", "-"],
+                                      capture_output=True, timeout=CAPTURE_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired as e:
+                raise CameraError(f"ffmpeg timed out after {CAPTURE_TIMEOUT_SECONDS}s (camera unreachable?)") from e
+            except OSError as e:
+                raise CameraError(f"cannot run {ffmpeg}: {e}") from e
+            if proc.returncode == 0:
+                break
         if proc.returncode != 0:
             detail = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()
             raise CameraError(f"ffmpeg failed (exit {proc.returncode}): {detail[-1] if detail else 'no output'}")

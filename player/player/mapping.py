@@ -564,6 +564,8 @@ class MapSession(threading.Thread):
             self.errors["live"] = f"live frame: {e}"[:ERROR_MAX_LEN]
             return
         self.errors["live"] = ""
+        if self.errors["calibration"] == NO_CAMERA:     # a camera came (a webcam plugged in): no longer true
+            self.errors["calibration"] = ""
 
     def _cancelled(self, seq: int) -> bool:
         """A calibration is given up when the session stops or the console asks for another one."""
@@ -585,6 +587,7 @@ class MapSession(threading.Thread):
     def _calibrate(self, seq: int) -> None:
         """Every pattern of the calibration sequence in turn, each with the camera's view of it sent as frame
         <pattern> of `seq`."""
+        self.errors["calibration"] = ""                # the last one's error is not this one's
         url = self._camera_url()
         if not url:
             self.errors["calibration"] = NO_CAMERA

@@ -228,7 +228,9 @@ MPV_BOARD_OLD="$(cat "${MPV_BOARD_CONF}" 2>/dev/null || true)"
         echo "drm-drmprime-video-plane=primary"
         echo "drm-draw-plane=overlay"
     else
-        echo "# Video through GL, as mpv.conf has it."
+        # Kept word for word as before the gpu-shader-cache line: an upgrade compares the whole file,
+        # comments included, and any change restarts mpv (the picture goes black, the loop starts over).
+        echo "# Nothing here: mpv.conf's settings are right for this board."
     fi
     # mpv 0.36 and newer keep a compiled copy of every GPU program in ~/.cache/mpv on the SD card and
     # never clean them up, and each projection map warp is a new program (player/mapping.py): dragging

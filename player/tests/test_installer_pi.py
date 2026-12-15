@@ -202,6 +202,9 @@ def test_board_conf_puts_video_on_a_display_plane_on_videocore_iv(tmp_path, boar
     lines = board_conf.splitlines()
     if board in ("pi4", "pi5"):
         assert not any("=" in ln and not ln.startswith("#") for ln in lines), board_conf
+        # word for word what the installer wrote before the shader-cache line: an upgrade compares the whole
+        # file, comments too, and a changed comment alone would restart mpv on every Pi 4/5 (black, loop over)
+        assert lines[1:] == ["# Nothing here: mpv.conf's settings are right for this board."], board_conf
     else:
         assert [ln for ln in lines if not ln.startswith("#")] == overlay
     assert BOARDS[board][3] in lines[0] and "MPV_RESTART=1" in res.stdout      # new file: mpv must restart

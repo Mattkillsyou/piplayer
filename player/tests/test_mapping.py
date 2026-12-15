@@ -401,6 +401,37 @@ def test_a_usb_webcam_plugged_into_the_pi_wins_over_the_room_camera_and_the_page
     assert console.polls[-1]["camera"] == "USB webcam (Razer Kiyo V2 X)" and console.polls[-1]["error"] == ""
 
 
+def test_a_webcam_plugged_in_after_no_camera_clears_the_no_camera_error(cfg, mpv, monkeypatch):
+    s, console, _ = session(cfg, mpv, monkeypatch, camera=False)
+    console.answer.update(calibrate_seq=1, live=True)
+    for _ in range(2):
+        s.step()
+        s._job.join(5)
+    s.step()
+    assert console.polls[-1]["error"] == mapping.NO_CAMERA
+    jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64 + b"\xff\xd9"
+    monkeypatch.setattr(mapping, "find_usb_camera", lambda: "/dev/v4l/by-id/usb-Razer_Kiyo-video-index0")
+    monkeypatch.setattr(mapping, "usb_camera_name", lambda path: "Razer Kiyo V2 X")
+    monkeypatch.setattr(mapping, "grab_jpeg", lambda url, fast=False: jpeg)
+    s._next_live = 0
+    s.step()
+    s._job.join(5)
+    s.step()
+    assert console.polls[-1]["error"] == "" and [kind for kind, _, _ in console.frames] == ["live"]
+
+
+def test_a_calibration_does_not_report_the_last_ones_error_while_it_runs(cfg, mpv, monkeypatch):
+    monkeypatch.setattr(mapping, "SETTLE_SECONDS", 2)
+    s, console, cam = session(cfg, mpv, monkeypatch)
+    s.errors["calibration"] = "the camera did not clearly see gx0"
+    seen = []
+    cam.on_grab = lambda n: seen.append(s.errors["calibration"])
+    console.answer["calibrate_seq"] = 1
+    s.step()
+    s._job.join(30)
+    assert seen and set(seen) == {""} and s.errors["calibration"] == ""
+
+
 def test_without_a_camera_the_page_is_told_so(cfg, mpv, monkeypatch):
     s, console, _ = session(cfg, mpv, monkeypatch, camera=False)
     console.answer.update(calibrate_seq=1, live=True)

@@ -79,6 +79,46 @@ def test_a_usb_webcam_is_read_through_v4l2_as_mjpeg_and_its_warm_up_dropped(ffmp
     assert cmd[cmd.index("-frames:v") + 1] == "1" and cmd[-1] == "-"
 
 
+def test_a_webcam_without_mjpeg_is_asked_again_in_its_own_format(ffmpeg, monkeypatch):
+    webcam = "/dev/v4l/by-id/usb-Elgato_Cam_Link_4K-video-index0"
+    answers = [subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"Cannot find a proper format\nInvalid argument\n"),
+               subprocess.CompletedProcess([], 0, stdout=JPEG, stderr=b"")]
+    calls = []
+
+    def run(cmd, capture_output=False, timeout=None):
+        calls.append(list(cmd))
+        return answers[len(calls) - 1]
+    monkeypatch.setattr(camera_mod.subprocess, "run", run)
+    assert grab_jpeg(webcam) == JPEG
+    mjpeg, own = calls
+    assert mjpeg[mjpeg.index("-input_format") + 1] == "mjpeg" and "-input_format" not in own
+    assert own[own.index("-f") + 1] == "v4l2" and own[own.index("-i") + 1] == webcam and own[own.index("-ss") + 1] == "1"
+    # both refused: the second answer is the error; a timeout is not tried again
+    answers[1] = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"Device or resource busy\n")
+    calls.clear()
+    with pytest.raises(CameraError, match="busy"):
+        grab_jpeg(webcam)
+    assert len(calls) == 2
+    def hung(cmd, capture_output=False, timeout=None):
+        calls.append(list(cmd))
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    monkeypatch.setattr(camera_mod.subprocess, "run", hung)
+    calls.clear()
+    with pytest.raises(CameraError, match="timed out"):
+        grab_jpeg(webcam)
+    assert len(calls) == 1
+
+
+def test_a_webcam_name_that_is_not_utf8_never_fails(monkeypatch):
+    import io
+
+    def fake_open(path, mode="r", errors=None, **kw):
+        assert path.startswith("/sys/class/video4linux/")
+        return io.TextIOWrapper(io.BytesIO(b"Cam\xff\xfe 2\n"), encoding="utf-8", errors=errors)
+    monkeypatch.setattr(camera_mod, "open", fake_open, raising=False)
+    assert camera_mod.usb_camera_name("/dev/v4l/by-id/usb-X_Cam-video-index0") == "Cam\ufffd\ufffd 2"
+
+
 def test_the_usb_webcam_is_the_first_by_id_picture_node(tmp_path):
     for name in ("usb-Zeta_Cam-video-index0", "usb-Alpha_Cam-video-index1", "usb-Alpha_Cam-video-index0",
                  "platform-fe801000.csi-video-index0"):
