@@ -456,7 +456,7 @@ describe("the Devices page for a computer", () => {
 
   it("a Pi handed to another account: the notice is what it was, at the top of the page", async () => {
     expect(await handOver(await device("foyer-pi", "Foyer Pi"), "/devices"))
-      .toBe("Owner changed. The projector is signed out and its camera settings, screenshot and snapshot are cleared: its new account installs the new token from Token / install (or flashes a new card).");
+      .toBe("Owner changed. The projector is signed out and its camera settings, screenshot, snapshot and projection map are cleared: its new account installs the new token from Token / install (or flashes a new card).");
   });
 
   it("Update all players skips computers: none gets the command, none counts as not checking in", async () => {
