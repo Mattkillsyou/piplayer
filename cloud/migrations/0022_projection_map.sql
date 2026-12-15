@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS map_sessions (
     expires_at TEXT NOT NULL,                            -- datetime('now', '+10 minutes') at start / keepalive
     rev INTEGER NOT NULL DEFAULT 1,
     calibrate_seq INTEGER NOT NULL DEFAULT 0,
-    live INTEGER NOT NULL DEFAULT 1,                     -- 1 = the Pi uploads a live frame every 1.5 s or so
+    live INTEGER NOT NULL DEFAULT 1,                     -- 1 = the Pi uploads a live frame, at most every 1.5 s and one a poll
     pi_seen_at TEXT,
     pi_state TEXT,
     pi_error TEXT,

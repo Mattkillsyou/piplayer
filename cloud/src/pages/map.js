@@ -133,7 +133,9 @@ async function mapStart(ctx) {
     `INSERT INTO map_sessions (device_id, started_by, expires_at) VALUES (?, ?, datetime('now', ?))
      ON CONFLICT(device_id) DO UPDATE SET started_by = excluded.started_by, expires_at = excluded.expires_at,
        rev = rev + 1, frames = CASE WHEN ${OPEN} THEN frames ELSE '{}' END,
-       calibrate_seq = CASE WHEN ${OPEN} THEN calibrate_seq ELSE 0 END`,
+       calibrate_seq = CASE WHEN ${OPEN} THEN calibrate_seq ELSE 0 END,
+       pi_seen_at = CASE WHEN ${OPEN} THEN pi_seen_at END, pi_state = CASE WHEN ${OPEN} THEN pi_state END,
+       pi_error = CASE WHEN ${OPEN} THEN pi_error END, pi_camera = CASE WHEN ${OPEN} THEN pi_camera END`,
     id, ctx.user.id, SESSION);
   if (!(was && was.open)) await audit.log(ctx, "device_map_start", "device", id, null, undefined, device.owner_id);
   return json({ ok: true });

@@ -1,11 +1,13 @@
 // The Map page (pages/map.js, migration 0022): the page itself, its state JSON and the JSON routes
 // public/map.js drives (session start / keepalive / stop, calibrate, warp, calibration, frames),
 // the Map link on the Devices card, and layout()'s module scripts.
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import * as media from "../src/media.js";
 import * as secrets from "../src/secrets.js";
-import { Client, query } from "./helpers.js";
+import worker from "../src/index.js";
+import { BASE, Client, query } from "./helpers.js";
 import { audits, detail, device, NOPE, one, postJson, roles } from "./pages_common.js";
 
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
@@ -77,10 +79,16 @@ describe("the session", () => {
     expect(s).toMatchObject({ started_by: r.ids.admin, rev: 2, calibrate_seq: 2 });
     expect(JSON.parse(s.frames)).toHaveProperty("live");
     expect((await audits("device_map_start")).length).toBe(opened); // extended, not opened: no row
+    const report = { pi_state: "live", pi_error: "live frame: busy", pi_camera: "USB webcam (Kiyo)", output_w: 1920, output_h: 1080 };
+    await query("UPDATE map_sessions SET pi_seen_at = datetime('now'), pi_state = ?, pi_error = ?, pi_camera = ?, output_w = ?, output_h = ? WHERE device_id = ?",
+      ...Object.values(report), dev.id);
+    await postJson(r.editor, url(dev, "/start"), {});
+    expect(await session(dev)).toMatchObject(report); // extended: the Pi's report stands
     await query("UPDATE map_sessions SET expires_at = datetime('now', '-1 second') WHERE device_id = ?", dev.id);
     await postJson(r.editor, url(dev, "/start"), {});
-    // the Pi's next session thread must not take the old calibrate_seq for a Calibrate press
-    expect(await session(dev)).toMatchObject({ rev: 3, calibrate_seq: 0, frames: "{}" });
+    // the Pi's next session thread must not take the old calibrate_seq for a Calibrate press, nor the
+    // page the last session's report (which camera, which error) for this one's
+    expect(await session(dev)).toMatchObject({ rev: 4, calibrate_seq: 0, frames: "{}", pi_seen_at: null, pi_state: null, pi_error: null, pi_camera: null, output_w: 1920, output_h: 1080 });
     expect((await audits("device_map_start")).length).toBe(opened + 1);
   });
 
@@ -190,6 +198,23 @@ describe("POST .../map/warp", () => {
     expect((await audits("device_map_reset")).length).toBe(1);
     await postJson(r.editor, url(dev, "/warp"), { warp: null }); // already none: nothing to audit
     expect((await audits("device_map_reset")).length).toBe(1);
+  });
+
+  it("stop survives an R2 failure: row gone, both audits written, the failure logged", async () => {
+    await postJson(r.editor, url(dev, "/start"), {});
+    await postJson(r.editor, url(dev, "/warp"), { warp: WARP });
+    const before = { saved: (await audits("device_map_saved")).length, stop: (await audits("device_map_stop")).length };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await worker.fetch(new Request(`${BASE}${url(dev, "/stop")}`, {
+      method: "POST", body: "{}",
+      headers: { "content-type": "application/json", "X-CSRF-Token": r.editor.token, cookie: r.editor.cookie },
+    }), { ...env, MEDIA: { delete: async () => { throw new Error("R2 is down"); } } }, createExecutionContext());
+    expect(res.status).toBe(200);
+    expect(await session(dev)).toBeNull();
+    expect((await audits("device_map_saved")).length).toBe(before.saved + 1);
+    expect((await audits("device_map_stop")).length).toBe(before.stop + 1);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining(`map frames of ${dev.device_id} not removed: R2 is down`));
+    errors.mockRestore();
   });
 
   it("a save with no session open is audited at once; a lapsed session's saves when the next one starts", async () => {

@@ -28,6 +28,7 @@ let waitFor = null;        // the calibrate_seq whose frames are awaited
 let decoding = false;
 let opening = null;        // the start request in flight
 let closing = false;       // Done pressed: nothing opens the session again
+let piCamera = null;       // the camera the Pi last said it maps with ("" the room camera); null till it says
 
 const show = (name, text) => {
   const el = root.querySelector(`[data-show="${name}"]`);
@@ -90,10 +91,10 @@ async function poll() {
   if (!r.ok) return;
   state = await r.json();
   // a calibration holds for the camera that made it (a USB webcam by name, "" the room camera): one made
-  // with another camera is dropped once the Pi says which it uses now
-  const camera = state.active && state.pi_seen_at ? state.pi_camera || "" : null;
-  if (cal && !decoding && camera !== null && madeWith(cal) !== camera) dropCalibration();
-  if (!cal && state.calibration && state.calibration.pairs && (camera === null || madeWith(state.calibration) === camera)) {
+  // with another camera is dropped once the Pi says which it uses now, and stays dropped after a lapse
+  if (state.active && state.pi_seen_at) piCamera = state.pi_camera || "";
+  if (cal && !decoding && piCamera !== null && madeWith(cal) !== piCamera) dropCalibration();
+  if (!cal && state.calibration && state.calibration.pairs && (piCamera === null || madeWith(state.calibration) === piCamera)) {
     useCalibration(state.calibration);
   }
   const frames = state.frames || {};
@@ -194,6 +195,7 @@ function dropCalibration() {
   masks = [];
   drawing = null;
   drag = null;
+  root.querySelector('[data-act="mask"]')?.setAttribute("aria-pressed", "false");
   render();
 }
 
@@ -331,7 +333,8 @@ function render() {
     ? (f.dataset.corner !== undefined ? `.map-handle[data-corner="${f.dataset.corner}"]` : `.map-handle[data-mask="${f.dataset.mask}"][data-point="${f.dataset.point}"]`)
     : null;
   svg.replaceChildren();
-  if (!corners) return;
+  const list = root.querySelector(".map-masks");
+  if (!corners) return list.replaceChildren();
   const r = 9 * unit();
   // an invisible ring round a handle, so a finger finds it
   const hit = (p, data) => canEdit && el("circle", { cx: p[0], cy: p[1], r: 22 * unit(), class: "map-hit", ...data });
@@ -359,7 +362,6 @@ function render() {
     el("circle", { cx: p[0], cy: p[1], r, class: "map-handle", "data-corner": i, tabindex: canEdit ? 0 : -1,
       "aria-label": ["top left", "top right", "bottom right", "bottom left"][i] });
   });
-  const list = root.querySelector(".map-masks");
   list.replaceChildren(...masks.map((_, i) => {
     const li = document.createElement("li");
     li.append(`Mask ${i + 1} `);
@@ -500,6 +502,12 @@ document.addEventListener("visibilitychange", () => {
   touched = Date.now();
   if (canEdit) keepalive();
   poll();
+});
+// Back from the Devices page after Done: the browser may bring this page back as it was, Done and all
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted || !closing) return;
+  closing = false;
+  open();
 });
 poll();
 let ticks = 0;
