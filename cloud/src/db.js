@@ -20,14 +20,6 @@ export async function run(env, sql, ...params) {
   return { changes: r.meta.changes, last_row_id: r.meta.last_row_id };
 }
 
-// json_remove(target, ?, ?, ...) for `count` bound paths, nested so that no call takes more than
-// 32 arguments, D1's documented limit for a SQL function (local D1 allows 127, so no test catches a
-// longer call). The paths bind in order.
-export function jsonRemove(target, count) {
-  for (let i = 0; i < count; i += 31) target = `json_remove(${target}, ${Array(Math.min(31, count - i)).fill("?").join(", ")})`;
-  return target;
-}
-
 // Several statements in one implicit transaction: batch(env, [[sql, p1, p2], [sql2]]).
 // Returns the D1 result per statement (results[i].results / .meta).
 export function batch(env, statements) {

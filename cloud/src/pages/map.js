@@ -178,9 +178,10 @@ async function mapCalibrate(ctx) {
   auth.requireRole(ctx, "editor");
   const id = idParam(ctx.params.device_id, "device_id");
   const device = await mapDevice(ctx, id);
+  // one bound path a kind: D1 takes 127 arguments in a SQL function and 100 bound parameters a query
   const paths = media.MAP_FRAME_KINDS.filter((k) => k !== "live").map((k) => `$.${k}`);
   const row = await db.first(ctx.env,
-    `UPDATE map_sessions SET calibrate_seq = calibrate_seq + 1, rev = rev + 1, frames = ${db.jsonRemove("frames", paths.length)}
+    `UPDATE map_sessions SET calibrate_seq = calibrate_seq + 1, rev = rev + 1, frames = json_remove(frames, ${paths.map(() => "?").join(", ")})
       WHERE device_id = ? AND ${OPEN} RETURNING calibrate_seq`, ...paths, id);
   if (!row) fail(409, NO_SESSION);
   await audit.log(ctx, "device_map_calibrate", "device", id, null, undefined, device.owner_id);

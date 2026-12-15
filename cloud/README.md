@@ -460,9 +460,9 @@ Rename form per device (editor+); the flasher's name is otherwise only changed b
   one at most every 1.5 s, and on Calibrate one of each pattern it shows (the numbered grid, all
   white, all black, the Gray-code stripes numbering every 40 px column and row and the 20 px half
   columns and rows, then 8 phase-shifted fringes a side that place each camera pixel within its
-  column and row; the Map page fits a lattice of points to them, every 20 px for a 1080p output,
-  10 for a smaller one and 40 for 4K: on synthetic camera frames the typical point lands within a
-  few hundredths of a camera pixel). The frames
+  column and row; the Map page fits a lattice of points to them, every 20 px for outputs from
+  about 1024 x 576 to 1920 x 1200, 10 for smaller ones and 40 for 1440p and 4K: on synthetic camera
+  frames the typical point lands within a few hundredths of a camera pixel). The frames
   come from a USB webcam plugged into the Pi when there is one (no setting; the Map page names it),
   else from its room camera. Every poll is a D1 row write. An hour of a session, with the page's
   own requests, costs about 17,000 requests while someone drags and about 7,000 left open

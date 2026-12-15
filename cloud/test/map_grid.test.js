@@ -376,7 +376,7 @@ describe("fringes on synthetic camera frames", () => {
     for (const p of pairs) if (!near(p.proj)) expect(err(p.cam, truth(p.proj)), `point ${p.i},${p.j}`).toBeLessThan(0.3);
     // near them too, where the other surface's pixels reach a point's window or hide its own, the
     // refits keep the other surface out and a point read lopsided from one side goes: none a pixel
-    // off, few over 0.3 (with the refits gone, most of them are, up to 3 px)
+    // off (16 px with the lopsided ones kept), few over 0.3 (13% of them with the refits gone)
     const band = pairs.filter((p) => near(p.proj)).map((p) => err(p.cam, truth(p.proj)));
     expect(band.length).toBeGreaterThan(300);
     expect(Math.max(...band)).toBeLessThan(1);
