@@ -13,7 +13,7 @@ import { storedWarp, validateWarp } from "../map.js";
 import * as media from "../media.js";
 import * as secrets from "../secrets.js";
 import { ageSeconds, esc, fail, HttpError, idParam, json, jsonObject } from "../util.js";
-import { OFFLINE_AFTER_SECONDS, requireDevice } from "./devices.js";
+import { NOT_FOR_COMPUTER, OFFLINE_AFTER_SECONDS, requireDevice } from "./devices.js";
 import { alertBox, layout } from "./layout.js";
 
 // A session lasts this long from its start or last keepalive (the page sends one a minute), so a
@@ -22,6 +22,14 @@ const SESSION = "+10 minutes";
 const OPEN = "expires_at > datetime('now')";
 export const MAX_CALIBRATION_BYTES = 64 * 1024;
 const NO_SESSION = "No Map session is open for this projector";
+
+// The Map is a Pi's: every change refuses a computer's row by kind alone, as devices.js requirePi does
+// (its picture is a browser page, which no warp reaches).
+async function mapDevice(ctx, id, cols) {
+  const device = await requireDevice(ctx, id, cols);
+  if (device.kind === "computer") fail(400, NOT_FOR_COMPUTER);
+  return device;
+}
 
 const parsed = (text, fallback) => {
   try {
@@ -116,7 +124,7 @@ const auditSaved = (ctx, device, warp) =>
 async function mapStart(ctx) {
   auth.requireRole(ctx, "editor");
   const id = idParam(ctx.params.device_id, "device_id");
-  const device = await requireDevice(ctx, id, "d.id, d.map_supported, d.map_warp");
+  const device = await mapDevice(ctx, id, "d.id, d.map_supported, d.map_warp");
   if (device.map_supported === 0) fail(409, "Map needs a Pi 4 or newer");
   const was = await db.first(ctx.env, `SELECT ${OPEN} AS open, json_type(frames, '$.warp') IS NOT NULL AS saved FROM map_sessions WHERE device_id = ?`, id);
   const warp = storedWarp(device.map_warp);
@@ -135,7 +143,7 @@ async function mapStart(ctx) {
 async function mapKeepalive(ctx) {
   auth.requireRole(ctx, "editor");
   const id = idParam(ctx.params.device_id, "device_id");
-  await requireDevice(ctx, id);
+  await mapDevice(ctx, id);
   const r = await db.run(ctx.env, `UPDATE map_sessions SET expires_at = datetime('now', ?) WHERE device_id = ? AND ${OPEN}`, SESSION, id);
   if (!r.changes) fail(409, NO_SESSION);
   return json({ ok: true });
@@ -146,9 +154,13 @@ async function mapKeepalive(ctx) {
 async function mapStop(ctx) {
   auth.requireRole(ctx, "editor");
   const id = idParam(ctx.params.device_id, "device_id");
-  const device = await requireDevice(ctx, id, "d.id, d.device_id, d.map_warp");
+  const device = await mapDevice(ctx, id, "d.id, d.device_id, d.map_warp");
   const ended = await db.first(ctx.env, "DELETE FROM map_sessions WHERE device_id = ? RETURNING json_type(frames, '$.warp') IS NOT NULL AS saved", id);
-  await media.deleteMapFrames(ctx.env, device.device_id);
+  try { // R2 trouble must not lose the audits below: the session row, their only record, is gone
+    await media.deleteMapFrames(ctx.env, device.device_id);
+  } catch (e) {
+    console.error(`map frames of ${device.device_id} not removed: ${(e && e.message) || e}`);
+  }
   if (ended) {
     const warp = storedWarp(device.map_warp);
     if (ended.saved && warp) await auditSaved(ctx, device, warp);
@@ -162,7 +174,7 @@ async function mapStop(ctx) {
 async function mapCalibrate(ctx) {
   auth.requireRole(ctx, "editor");
   const id = idParam(ctx.params.device_id, "device_id");
-  const device = await requireDevice(ctx, id);
+  const device = await mapDevice(ctx, id);
   const paths = media.MAP_FRAME_KINDS.filter((k) => k !== "live").map((k) => `$.${k}`);
   const row = await db.first(ctx.env,
     `UPDATE map_sessions SET calibrate_seq = calibrate_seq + 1, rev = rev + 1, frames = json_remove(frames, ${paths.map(() => "?").join(", ")})
@@ -183,7 +195,7 @@ async function mapWarp(ctx) {
   const body = await jsonObject(ctx.request);
   if (!("warp" in body)) fail(400, "warp is required (null for none)");
   const warp = validateWarp(body.warp);
-  const device = await requireDevice(ctx, id, "d.id, d.map_warp");
+  const device = await mapDevice(ctx, id, "d.id, d.map_warp");
   const [, session] = await db.batch(ctx.env, [
     ["UPDATE devices SET map_warp = ? WHERE id = ?", warp ? JSON.stringify(warp) : null, id],
     [`UPDATE map_sessions SET rev = rev + 1, frames = json_set(frames, '$.warp', json_object('at', datetime('now'))) WHERE device_id = ? AND ${OPEN}`, id],
@@ -202,7 +214,7 @@ async function mapCalibration(ctx) {
   if (!calibration || typeof calibration !== "object" || Array.isArray(calibration)) fail(400, "calibration must be a JSON object");
   const text = JSON.stringify(calibration);
   if (text.length > MAX_CALIBRATION_BYTES) fail(400, "The calibration is too large (64 KB at most)");
-  await requireDevice(ctx, id);
+  await mapDevice(ctx, id);
   await db.run(ctx.env, "UPDATE devices SET map_calibration = ? WHERE id = ?", text, id);
   return json({ ok: true });
 }

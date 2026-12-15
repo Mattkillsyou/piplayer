@@ -305,15 +305,20 @@ async function uploadCamera(ctx) {
 // place of the room camera ("USB webcam (<name>)"; empty or absent = none). The answer is what it should do: the warp (the one the manifest sends),
 // rev (up on every change it must act on), calibrate_seq (a new one = show the calibration
 // patterns and upload a frame of each), calibrated (every frame of that calibrate_seq is in: a new
-// session thread, after a Wi-Fi drop or a restart, does not show the patterns again) and live
-// (upload a live frame every 1.5 s or so). Once the session is stopped or has expired (a closed Map
-// tab stops extending it) it answers {active: false, warp} and stores nothing. Two statements a
-// poll: the token and one UPDATE.
-// ponytail: one D1 row write per poll, about 9,000 an hour while a session is open; with the live
-// frames and the page's own polls the session costs about 13,000 requests an hour of Workers Free's
-// 100,000 a day, so a Map tab keeps it open only while it is on show and touched in the last 15
-// minutes (public/map.js). Write only on a change if D1's daily write limit shows.
+// session thread, after a Wi-Fi drop or a restart, does not show the patterns again), live
+// (upload a live frame every 1.5 s or so, at most one a poll) and poll_ms: 400 while the operator
+// drags (a warp saved in the last MAP_FAST_SECONDS), so a corner reaches the wall in about half a
+// second, else 3000. Once the session is stopped or has expired (a closed Map tab stops extending
+// it) it answers {active: false, warp} and stores nothing. A computer gets the 403 of the frame
+// upload. Two statements a poll: the token and one UPDATE.
+// ponytail: one D1 row write per poll. Dragging, with the live frames and the page's own polls, a
+// session costs about 17,000 requests an hour of Workers Free's 100,000 a day (shared with every
+// projector's syncs and screenshots, about 4,300 a day each); left open untouched, about 7,000. A Map tab keeps it
+// open only while it is on show and touched in the last 15 minutes (public/map.js). Write only on a
+// change if D1's daily write limit shows.
 const MAP_POLL_MS = 400;
+const MAP_IDLE_POLL_MS = 3000;
+const MAP_FAST_SECONDS = 30;
 const MAX_OUTPUT_PX = 16384;
 
 // Whether every frame of the session's current calibration is in: each kind of its sequence, at
@@ -330,6 +335,7 @@ function calibrationDone(session) {
 
 async function mapPoll(ctx) {
   const device = await ownDevice(ctx);
+  if (device.kind === "computer") fail(403, NOT_FOR_COMPUTER);
   const q = ctx.url.searchParams;
   const text = (name) => (q.get(name) || "").trim().slice(0, MAX_SYNC_ERROR_LEN) || null;
   const px = (name) => {
@@ -348,12 +354,14 @@ async function mapPoll(ctx) {
     `UPDATE map_sessions SET pi_seen_at = datetime('now'), pi_state = ?, pi_error = ?, pi_camera = ?,
         output_w = COALESCE(?, output_w), output_h = COALESCE(?, output_h), sequence = COALESCE(?, sequence)
       WHERE device_id = ? AND expires_at > datetime('now')
-      RETURNING rev, calibrate_seq, live, frames, sequence, (SELECT map_warp FROM devices WHERE id = ?) AS map_warp`,
-    text("state"), text("error"), text("camera"), w && h ? w : null, w && h ? h : null, sequence, device.id, device.id);
+      RETURNING rev, calibrate_seq, live, frames, sequence, (SELECT map_warp FROM devices WHERE id = ?) AS map_warp,
+        COALESCE(CASE WHEN json_valid(frames) THEN json_extract(frames, '$.warp.at') > datetime('now', ?) END, 0) AS dragging`,
+    text("state"), text("error"), text("camera"), w && h ? w : null, w && h ? h : null, sequence, device.id, device.id,
+    `-${MAP_FAST_SECONDS} seconds`);
   if (!session) return json({ active: false, warp: storedWarp(device.map_warp) });
   return json({
     active: true, rev: session.rev, warp: storedWarp(session.map_warp), calibrate_seq: session.calibrate_seq,
-    calibrated: calibrationDone(session), live: Boolean(session.live), poll_ms: MAP_POLL_MS,
+    calibrated: calibrationDone(session), live: Boolean(session.live), poll_ms: session.dragging ? MAP_POLL_MS : MAP_IDLE_POLL_MS,
   });
 }
 

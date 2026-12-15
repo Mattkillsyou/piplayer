@@ -17,7 +17,7 @@ const SVG = "http://www.w3.org/2000/svg";
 const MAX_MASKS = 16, MAX_POINTS = 64;
 
 let state = null;
-let cal = null;            // {output: {w, h}, camera: {w, h}, pairs: [[x, y, i, j], ...]}
+let cal = null;            // {output: {w, h}, camera: {w, h, name}, pairs: [[x, y, i, j], ...]}
 let mesh = [];
 let corners = null;        // camera points of the picture's TL, TR, BR, BL
 let masks = [];            // camera polygons
@@ -26,6 +26,8 @@ let drag = null;           // {corner} or {mask, point} under the pointer
 let shownLive = null;      // the `at` of the live frame on show
 let waitFor = null;        // the calibrate_seq whose frames are awaited
 let decoding = false;
+let opening = null;        // the start request in flight
+let closing = false;       // Done pressed: nothing opens the session again
 
 const show = (name, text) => {
   const el = root.querySelector(`[data-show="${name}"]`);
@@ -54,8 +56,10 @@ async function post(path, body = {}) {
 // --------------------------------------------------------------------- session ---
 
 async function open() {
+  if (closing) return;
   try {
-    await post("start");
+    opening = post("start");
+    await opening;
     show("error", "");
   } catch (e) {
     show("error", e.message);
@@ -63,6 +67,7 @@ async function open() {
 }
 
 async function keepalive() {
+  if (closing) return;
   try {
     await post("keepalive");
   } catch (e) {
@@ -84,7 +89,13 @@ async function poll() {
   }
   if (!r.ok) return;
   state = await r.json();
-  if (!cal && state.calibration && state.calibration.pairs) useCalibration(state.calibration);
+  // a calibration holds for the camera that made it (a USB webcam by name, "" the room camera): one made
+  // with another camera is dropped once the Pi says which it uses now
+  const camera = state.active && state.pi_seen_at ? state.pi_camera || "" : null;
+  if (cal && !decoding && camera !== null && madeWith(cal) !== camera) dropCalibration();
+  if (!cal && state.calibration && state.calibration.pairs && (camera === null || madeWith(state.calibration) === camera)) {
+    useCalibration(state.calibration);
+  }
   const frames = state.frames || {};
   if (frames.live && frames.live.at !== shownLive) {
     shownLive = frames.live.at;
@@ -154,11 +165,11 @@ async function decode(kinds) {
     // ponytail: decodes on the page's own thread (a few seconds for 1080p pictures); a Worker if
     // that freezes the page for too long on a slow laptop
     const bits = (axis) => kinds.filter((k) => k.startsWith(axis)).sort((a, b) => a.slice(2) - b.slice(2)).map((k) => shots[k]);
-    const { pairs } = calibrate({ grid: shots.grid, white: shots.white, black: shots.black, gx: bits("gx"), gy: bits("gy") }, out);
-    if (!pairs.length) throw new Error("No grid found in the camera's view");
+    const { pairs, mesh: built } = calibrate({ grid: shots.grid, white: shots.white, black: shots.black, gx: bits("gx"), gy: bits("gy") }, out);
+    if (!built.length) throw new Error("No grid found in the camera's view");
     // ponytail: a 1080p output's 1,372 crossings are about 30 KB; a 4K one's 5,000 pass the 64 KB the
     // console keeps, so its mesh lasts only this visit: keep every other crossing if 4K shows up
-    const kept = { output: out, camera: { w: shots.grid.w, h: shots.grid.h }, pairs: pairs.map((p) => [round(p.cam[0], 2), round(p.cam[1], 2), p.i, p.j]) };
+    const kept = { output: out, camera: { w: shots.grid.w, h: shots.grid.h, name: state.pi_camera || "" }, pairs: pairs.map((p) => [round(p.cam[0], 2), round(p.cam[1], 2), p.i, p.j]) };
     // the warp as it stands (through the old mesh), its handles put back through the new one
     const warp = corners ? warpNow() : state.warp;
     useCalibration(kept, warp);
@@ -173,6 +184,18 @@ async function decode(kinds) {
 }
 
 const round = (v, n) => Math.round(v * 10 ** n) / 10 ** n;
+// calibrations from before USB webcams have no name: they are the room camera's
+const madeWith = (c) => (c.camera && c.camera.name) || "";
+
+function dropCalibration() {
+  cal = null;
+  mesh = [];
+  corners = null;
+  masks = [];
+  drawing = null;
+  drag = null;
+  render();
+}
 
 // Build the mesh from kept crossings and put the handles where the warp (`warp`, else the saved
 // one, else the whole frame) has the picture's corners and masks.
@@ -180,7 +203,12 @@ function useCalibration(c, warp = state && state.warp) {
   const { w, h } = c.output, cols = Math.ceil(w / CELL), rows = Math.ceil(h / CELL);
   cal = c;
   mesh = buildMesh(c.pairs.map(([x, y, i, j]) => ({ cam: [x, y], proj: [lineAt(i, cols, w), lineAt(j, rows, h)], i, j })));
-  if (!mesh.length) return;
+  if (!mesh.length) { // no handles without a mesh to take them through
+    corners = null;
+    masks = [];
+    render();
+    return;
+  }
   const cam = ([fx, fy]) => projToCam(mesh, [fx * w, fy * h]);
   corners = (warp ? warp.corners : [[0, 0], [1, 0], [1, 1], [0, 1]]).map(cam);
   masks = warp ? warp.masks.map((m) => m.map(cam)) : [];
@@ -272,10 +300,13 @@ async function reset() {
 }
 
 async function done() {
+  closing = true;
   await settled();
+  await (opening || Promise.resolve()).catch(() => {}); // a start sent just before lands first, not after the stop
   try {
     await post("stop");
   } catch (e) {
+    closing = false;
     return show("error", e.message);
   }
   window.location.href = `/devices#device-${root.dataset.device}`;
@@ -295,6 +326,10 @@ const unit = () => (svg.viewBox.baseVal && svg.viewBox.baseVal.width ? svg.viewB
 const pts = (poly) => poly.map((p) => p.join(",")).join(" ");
 
 function render() {
+  const f = document.activeElement;
+  const focused = f && f !== svg && svg.contains(f) && f.classList.contains("map-handle")
+    ? (f.dataset.corner !== undefined ? `.map-handle[data-corner="${f.dataset.corner}"]` : `.map-handle[data-mask="${f.dataset.mask}"][data-point="${f.dataset.point}"]`)
+    : null;
   svg.replaceChildren();
   if (!corners) return;
   const r = 9 * unit();
@@ -340,6 +375,7 @@ function render() {
   }));
   const add = root.querySelector('[data-act="mask"]');
   if (add) add.disabled = masks.length >= MAX_MASKS && !drawing;
+  if (focused) svg.querySelector(focused)?.focus({ preventScroll: true });
 }
 
 function at(e) {
@@ -404,9 +440,7 @@ if (canEdit) {
     if (!d || !step) return;
     e.preventDefault();
     const now = d.corner !== undefined ? corners[d.corner] : masks[d.mask][d.point], k = e.shiftKey ? 10 : 1;
-    const focus = e.target.dataset.corner !== undefined ? `[data-corner="${d.corner}"]` : `[data-mask="${d.mask}"][data-point="${d.point}"]`;
-    moveTo(d, [now[0] + step[0] * k, now[1] + step[1] * k]);
-    svg.querySelector(focus).focus();
+    moveTo(d, [now[0] + step[0] * k, now[1] + step[1] * k]); // render() keeps the handle focused
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && drawing) finishMask();
@@ -439,16 +473,17 @@ img.addEventListener("load", () => {
 });
 window.addEventListener("resize", render);
 
-// An open session costs the console about four requests a second (these polls, the Pi's polls, each
-// a D1 write, its live frames and this page fetching them), and Workers Free allows 100,000 a day,
-// shared by every projector. So a hidden tab sends no keepalive and polls nothing, and one nobody
+// An open session costs the console about five requests a second while someone drags and two
+// otherwise (these polls, the Pi's polls, each a D1 write, its live frames and this page fetching
+// them), and Workers Free allows 100,000 a day, shared by every projector. So a hidden tab sends no keepalive and polls nothing, and one nobody
 // has touched for IDLE (a laptop left on the page) sends no keepalive and polls every 10 seconds:
 // either way the session lapses ten minutes on and the Pi stops polling. Shown or touched again,
 // the page opens the session again (keepalive's 409, or open()) and catches up.
 const IDLE = 15 * 60 * 1000;
 let touched = Date.now();
 const idle = () => Date.now() - touched > IDLE;
-function wake() {
+function wake(e) {
+  if (e.type === "pointermove" && !document.hasFocus()) return;
   const was = idle();
   touched = Date.now();
   if (!was) return;

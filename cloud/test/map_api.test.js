@@ -148,7 +148,7 @@ describe("GET /api/map/:device_id", () => {
 
   it("an open session answers rev, warp, calibrate_seq, calibrated, live and poll_ms, and keeps what the Pi reports, capped", async () => {
     await openSession(dev);
-    expect(await (await poll(dev)).json()).toEqual({ active: true, rev: 1, warp: WARP, calibrate_seq: 0, calibrated: false, live: true, poll_ms: 400 });
+    expect(await (await poll(dev)).json()).toEqual({ active: true, rev: 1, warp: WARP, calibrate_seq: 0, calibrated: false, live: true, poll_ms: 3000 });
     // the warp is read with rev, at the poll: a save shows on the next one
     const full = { corners: [[0, 0], [1, 0], [1, 1], [0, 1]], masks: [] };
     await query("UPDATE devices SET map_warp = ? WHERE id = ?", JSON.stringify(full), dev.id);
@@ -160,7 +160,7 @@ describe("GET /api/map/:device_id", () => {
       camera: "USB webcam (Razer Kiyo V2 X)",
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ active: true, rev: 3, warp: WARP, calibrate_seq: 2, calibrated: false, live: false, poll_ms: 400 });
+    expect(await res.json()).toEqual({ active: true, rev: 3, warp: WARP, calibrate_seq: 2, calibrated: false, live: false, poll_ms: 3000 });
     let row = await session(dev);
     expect(row.pi_seen_at).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     expect(row.pi_state.startsWith("calibrating sss")).toBe(true);
@@ -183,6 +183,16 @@ describe("GET /api/map/:device_id", () => {
     }
     await poll(dev, { seq_kinds: "gy7,grid" });
     expect((await session(dev)).sequence).toBe('["gy7","grid"]');
+  });
+
+  it("poll_ms is 400 while the operator drags (a warp saved in the last 30 s), else 3000", async () => {
+    await openSession(dev);
+    const pollMs = async () => (await (await poll(dev)).json()).poll_ms;
+    expect(await pollMs()).toBe(3000);
+    for (const [ago, ms] of [["-5 seconds", 400], ["-40 seconds", 3000], ["-1 seconds", 400]]) {
+      await query("UPDATE map_sessions SET frames = json_set(frames, '$.warp', json_object('at', datetime('now', ?))) WHERE device_id = ?", ago, dev.id);
+      expect(await pollMs(), ago).toBe(ms);
+    }
   });
 
   it("calibrated once every kind of the sequence has a frame at this calibrate_seq (a new Pi session thread leaves it at that)", async () => {

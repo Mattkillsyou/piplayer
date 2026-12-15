@@ -416,6 +416,24 @@ describe("the Devices page for a computer", () => {
     expect(await detail(await post(r.editor, `/devices/${pc.id}/tunnel`), 400)).toBe("automatic tunnels are not configured (CF_API_TOKEN, CF_ACCOUNT_ID, CF_ZONE_ID not set)");
   });
 
+  it("the Map is a Pi's: its six changes are refused for a computer, and so is its poll; nothing changes", async () => {
+    const pc = await computer("Map screen");
+    const before = await row(pc.id);
+    const changes = [["start", {}], ["keepalive", {}], ["stop", {}], ["calibrate", {}], ["warp", { warp: null }], ["calibration", { calibration: { pairs: [] } }]];
+    for (const [path, body] of changes) {
+      for (const [who, c] of [["editor", r.editor], ["admin", r.admin]]) {
+        expect(await detail(await postJson(c, `/devices/${pc.id}/map/${path}`, body), 400), `${who} ${path}`).toBe(REFUSED);
+      }
+    }
+    expect(await row(pc.id)).toEqual(before);
+    expect(await count("map_sessions WHERE device_id = ?", pc.id)).toBe(0);
+    const poll = await SELF.fetch(`${BASE}/api/map/${pc.device_id}`, { headers: bearer(pc) });
+    expect([poll.status, await poll.json()]).toEqual([403, { detail: REFUSED }]);
+    // a Pi's row takes the same requests
+    const pi = await device("map-pi", "Map Pi");
+    for (const [path, body] of changes) expect((await postJson(r.editor, `/devices/${pi.id}/map/${path}`, body)).status, `pi ${path}`).not.toBe(400);
+  });
+
   it("Resync and Restart playback are queued and handed over, and the notice speaks of the computer; the rest of the card's actions work", async () => {
     const pc = await computer("Cafe screen");
     expect((await sync(pc, { player_status: "playing" })).status).toBe(200); // it has just checked in
