@@ -420,6 +420,27 @@ def test_a_webcam_plugged_in_after_no_camera_clears_the_no_camera_error(cfg, mpv
     assert console.polls[-1]["error"] == "" and [kind for kind, _, _ in console.frames] == ["live"]
 
 
+def test_a_webcam_that_cannot_be_read_shows_why_not_no_camera(cfg, mpv, monkeypatch):
+    s, console, _ = session(cfg, mpv, monkeypatch, camera=False)
+    console.answer.update(calibrate_seq=1, live=True)
+    for _ in range(2):
+        s.step()
+        s._job.join(5)
+    s.step()
+    assert console.polls[-1]["error"] == mapping.NO_CAMERA
+
+    def busy(url, fast=False):
+        raise mapping.CameraError("ffmpeg failed (exit 1): Device or resource busy")
+    monkeypatch.setattr(mapping, "find_usb_camera", lambda: "/dev/v4l/by-id/usb-Razer_Kiyo-video-index0")
+    monkeypatch.setattr(mapping, "usb_camera_name", lambda path: "Razer Kiyo V2 X")
+    monkeypatch.setattr(mapping, "grab_jpeg", busy)
+    s._next_live = 0
+    s.step()
+    s._job.join(5)
+    s.step()
+    assert "Device or resource busy" in console.polls[-1]["error"] and console.frames == []
+
+
 def test_a_calibration_does_not_report_the_last_ones_error_while_it_runs(cfg, mpv, monkeypatch):
     monkeypatch.setattr(mapping, "SETTLE_SECONDS", 2)
     s, console, cam = session(cfg, mpv, monkeypatch)

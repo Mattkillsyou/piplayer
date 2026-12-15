@@ -80,8 +80,8 @@ def _has_v4l2_decoder(path: Path | None = None) -> bool:
     (bcm2835-codec-decode, Pi 0-4). A Pi 5 has no H.264 decoder at all, so
     software decoding is right there and must not be overridden."""
     def name(d: Path) -> str:
-        try:  # one unreadable entry (a camera being unbound) must not hide the decoder
-            return (d / "name").read_text()
+        try:  # one unreadable entry (a camera being unbound) must not hide the decoder; nor one whose
+            return (d / "name").read_text(errors="replace")   # name is not UTF-8 (a webcam's, cut at 32 bytes)
         except OSError:
             return ""
 

@@ -749,6 +749,18 @@ def test_hwdec_is_not_forced_on_a_board_without_a_decoder(cfg, cms, mpv, client,
     assert sets(mpv, "hwdec") == []
 
 
+def test_a_webcam_whose_name_is_not_utf8_does_not_hide_the_decoder(monkeypatch, tmp_path):
+    """uvcvideo cuts a webcam's USB name at 32 bytes, maybe inside a character."""
+    cam = tmp_path / "v4l2" / "video0"
+    cam.mkdir(parents=True)
+    (cam / "name").write_bytes("Ёлка камера".encode()[:7] + b"\n")   # cut inside "а"
+    monkeypatch.setattr(daemon, "V4L2_DIR", tmp_path / "v4l2")
+    assert daemon._has_v4l2_decoder() is False       # read, not raised: whatever the listing's order
+    (tmp_path / "v4l2" / "video10").mkdir()
+    (tmp_path / "v4l2" / "video10" / "name").write_text("bcm2835-codec-decode\n")
+    assert daemon._has_v4l2_decoder() is True
+
+
 def test_current_file_is_reloaded_once_after_hwdec_changes(cfg, cms, mpv, client, monkeypatch, tmp_path):
     v4l2_decoder(monkeypatch, tmp_path)
     seed_local(cfg, cms, ["a.mp4", "b.mp4"])

@@ -408,9 +408,10 @@ def _poll_seconds(ms) -> float:
 
 class MapSession(threading.Thread):
     """The console's Map page is open for this projector (manifest "map": {"session": true}). Polls
-    GET /api/map/<device_id> every poll_ms, so a dragged corner reaches the wall in about half a second, and
-    takes the warp from every answer; runs the calibration sequence when calibrate_seq moves on; sends a live
-    camera frame about every LIVE_SECONDS while the page asks for one. Camera work runs as a job in a helper
+    GET /api/map/<device_id> every poll_ms (0.4 s while a warp was saved in the last 30 s, so a dragged
+    corner reaches the wall in about half a second, else 3 s), and takes the warp from every answer; runs
+    the calibration sequence when calibrate_seq moves on; sends a live camera frame at most every
+    LIVE_SECONDS, one a poll, while the page asks for one. Camera work runs as a job in a helper
     thread, one at a time, so a slow grab never holds a warp up.
 
     Ends when the console says the session is over, on stop(), or after MAX_FAILURES failed polls in a row,
@@ -420,7 +421,7 @@ class MapSession(threading.Thread):
         super().__init__(name="map", daemon=True)
         self.cfg, self.map, self.camera = cfg, projection_map, camera
         self.mpv = MpvClient(cfg.mpv_socket)   # its own client, like the main loop's
-        self.http = requests.Session()         # keep-alive: polls come 2.5 times a second
+        self.http = requests.Session()         # keep-alive: a poll every poll_ms
         self.state = "ready"                   # sent with every poll for the Map page
         self.errors = {"calibration": "", "live": ""}
         self.size = FALLBACK_SIZE
@@ -556,6 +557,8 @@ class MapSession(threading.Thread):
         if not url:
             self.errors["live"] = NO_CAMERA
             return
+        if self.errors["calibration"] == NO_CAMERA:     # a camera came (a webcam plugged in): no longer true,
+            self.errors["calibration"] = ""            # and a grab that fails says why below
         try:
             frame = self._grab(url)
             self._live_seq += 1
@@ -564,8 +567,6 @@ class MapSession(threading.Thread):
             self.errors["live"] = f"live frame: {e}"[:ERROR_MAX_LEN]
             return
         self.errors["live"] = ""
-        if self.errors["calibration"] == NO_CAMERA:     # a camera came (a webcam plugged in): no longer true
-            self.errors["calibration"] = ""
 
     def _cancelled(self, seq: int) -> bool:
         """A calibration is given up when the session stops or the console asks for another one."""
