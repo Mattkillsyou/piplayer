@@ -855,9 +855,10 @@ def test_status_reports_the_decode_mode_and_how_fast_it_is_really_playing(cfg, c
 
 def test_a_video_the_playlist_cuts_short_counts_as_short(cfg, cms, mpv, client, monkeypatch):
     """The website's duration for an item cuts the video short (mpv's per-file length option), while mpv's own
-    duration stays the whole file's: a 600 s film cut to 20 s loops like a 20 s clip."""
-    seed_local(cfg, cms, ["a.mp4"])
-    cms.manifest["playlist"]["items"][0]["effective_duration_seconds"] = 20
+    duration stays the whole file's: a 600 s film cut to 20 s loops like a 20 s clip, also where the playlist
+    has the film whole as well."""
+    seed_local(cfg, cms, ["a.mp4", "a.mp4"])
+    cms.manifest["playlist"]["items"][1]["effective_duration_seconds"] = 20
     state = fresh_state(cfg)
     clock = [1000.0]
     monkeypatch.setattr(daemon.time, "monotonic", lambda: clock[0])

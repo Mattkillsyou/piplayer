@@ -218,17 +218,17 @@ def _reading(mpv: MpvClient, manifest: dict | None) -> _Reading | None:
     length = mpv.get_property("duration")
     length = float(length) if isinstance(length, (int, float)) else None
     # mpv's duration is the whole file's. The playlist can cut a video short (mpv's per-file length option,
-    # which that duration ignores) or show an image for a set time.
+    # which that duration ignores) or show an image for a set time. A file in the playlist twice counts as
+    # its shortest.
     name = Path(str(mpv.get_property("path") or "")).name
-    item = next((it for it in ((manifest or {}).get("playlist") or {}).get("items") or []
-                 if isinstance(it, dict) and it.get("filename") == name), None)
-    if item is not None:
-        opts = _item_options(item)
-        try:
-            cut = float(opts.get("length") or opts.get("image-display-duration"))
+    for item in ((manifest or {}).get("playlist") or {}).get("items") or []:
+        if isinstance(item, dict) and item.get("filename") == name:
+            opts = _item_options(item)
+            try:
+                cut = float(opts.get("length") or opts.get("image-display-duration"))
+            except (TypeError, ValueError):
+                continue         # not cut: the file plays whole
             length = cut if length is None else min(length, cut)
-        except (TypeError, ValueError):
-            pass                 # not cut: the file plays whole
     return _Reading(pos, at, length, _dropped(mpv))
 
 
